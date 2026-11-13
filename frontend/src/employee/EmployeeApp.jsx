@@ -1,0 +1,52 @@
+import "@fontsource/poppins/400.css";
+import "@fontsource/poppins/500.css";
+import "@fontsource/poppins/600.css";
+import "./styles/employee.css";
+
+import { Routes, Route, Navigate } from "react-router-dom";
+import { PrisonerProvider } from "./data/PrisonerContext";
+import EmployeeLayout from "./layouts/EmployeeLayout";
+import Home from "./pages/home";
+import PrisonerList from "./pages/prisoners/PrisonerList";
+import PrisonerForm from "./pages/prisoners/PrisonerForm";
+import PrisonerDetails from "./pages/prisoners/PrisonerDetails";
+import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
+
+export default function EmployeeApp({ theme, onToggleTheme }) {
+  return (
+    <PrisonerProvider>
+      <Routes>
+        <Route
+          path="/employee"
+          element={<EmployeeLayout theme={theme} onToggleTheme={onToggleTheme} />}
+        >
+          <Route index element={<Navigate to="home" replace />} />
+          <Route path="home" element={<Home />} />
+
+          {/* Prisoner Management Routes */}
+          <Route path="prisoners" element={<PrisonerList />} />
+          <Route path="prisoners/new" element={<PrisonerForm />} />
+          <Route path="prisoners/:id" element={<PrisonerDetails />} />
+          <Route path="prisoners/:id/edit" element={<PrisonerForm />} />
+
+          {EMPLOYEE_NAV_ITEMS.filter(
+            (i) => i.id !== "home" && i.id !== "prisoners"
+          ).map((item) => (
+            <Route
+              key={item.id}
+              path={`${item.id}/*`}
+              element={
+                <div className="e-page">
+                  <header className="e-page-head">
+                    <h1>{item.label}</h1>
+                  </header>
+                </div>
+              }
+            />
+          ))}
+        </Route>
+        <Route path="*" element={<Navigate to="/employee/home" replace />} />
+      </Routes>
+    </PrisonerProvider>
+  );
+}

@@ -22,7 +22,7 @@ function App(){
  const[userEditor,setUserEditor]=useState(null);
  const[userForm,setUserForm]=useState({name:'',role:'Staff',status:'Active'});
  const[userError,setUserError]=useState('');
- const[settings,setSettings]=useState({facility:'W.B.C Demonstration Facility',visitingStart:'09:00',visitingEnd:'16:00',visitingDays:'Monday–Saturday',notifications:true});
+ const[settings,setSettings]=useState({facility:'W.B.C Facility',visitingStart:'09:00',visitingEnd:'16:00',visitingDays:'Monday–Saturday',notifications:true});
  const[settingsDraft,setSettingsDraft]=useState(null);
  const[settingsError,setSettingsError]=useState('');
  const permissions={

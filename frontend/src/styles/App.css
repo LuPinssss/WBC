@@ -1,0 +1,565 @@
+/* Layout, components and responsive rules */
+html {
+  scroll-padding-top: env(safe-area-inset-top, 0px)
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: inherit
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: 'Poppins', system-ui, sans-serif;
+  min-height: 100vh
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: minmax(300px, 1fr) 1.15fr;
+  min-height: 100vh
+}
+
+.hero {
+  position: relative;
+  color: #fff;
+  border-radius: 0 48px 48px 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 48px 44px;
+  background: linear-gradient(160deg, rgba(42, 48, 130, .82), rgba(18, 24, 96, .95)), var(--hero-image) center/cover
+}
+
+.logo {
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: #cbd3dd;
+  color: #000;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 28px;
+  margin: 0 auto 18px
+}
+
+.hero h1 {
+  margin: 0;
+  text-align: center;
+  font-size: clamp(32px, 3.6vw, 48px);
+  line-height: 1.05;
+  font-weight: 700
+}
+
+.hero h2 {
+  margin: 14px 0 0;
+  text-align: center;
+  font-size: clamp(18px, 1.8vw, 24px);
+  font-weight: 600;
+  line-height: 1.3
+}
+
+.rule {
+  width: 110px;
+  height: 4px;
+  background: #2d3aa8;
+  margin: 22px 0
+}
+
+.hero p {
+  margin: 0 0 26px;
+  font-size: clamp(15px, 1.4vw, 18px);
+  opacity: .92;
+  max-width: 34ch
+}
+
+.feats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr)
+}
+
+.feat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 14px;
+  padding: 0 8px
+}
+
+.feat+.feat {
+  border-left: 3px solid #d9d3ff
+}
+
+.feat svg {
+  width: 52px;
+  height: 52px
+}
+
+.panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px
+}
+
+.box {
+  width: 100%;
+  max-width: 640px
+}
+
+.tabs {
+  display: flex;
+  width: fit-content;
+  margin: 0 auto 28px;
+  background: var(--periwinkle);
+  border-radius: 14px;
+  padding: 0;
+  position: relative
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  padding: 14px 34px;
+  border-radius: 14px;
+  font-size: 18px;
+  cursor: pointer;
+  color: var(--text)
+}
+
+.tab[aria-selected=true] {
+  background: var(--primary);
+  color: var(--on-primary)
+}
+
+.tab svg {
+  width: 26px;
+  height: 26px
+}
+
+h3.title {
+  margin: 0;
+  text-align: center;
+  font-size: clamp(28px, 3vw, 40px);
+  font-weight: 700
+}
+
+.sub {
+  margin: 4px 0 26px;
+  text-align: center;
+  color: var(--text)
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px
+}
+
+.grid .full {
+  grid-column: 1/-1
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--field);
+  border: 2px solid var(--line);
+  border-radius: 6px;
+  padding: 0 14px;
+  min-height: 56px;
+  margin-bottom: 12px;
+  width: 100%
+}
+
+.grid .field {
+  margin-bottom: 0
+}
+
+.field:focus-within {
+  border-color: var(--indigo);
+  outline: 2px solid var(--indigo);
+  outline-offset: 1px
+}
+
+.field svg {
+  width: 26px;
+  height: 26px;
+  flex: none
+}
+
+.field input,
+.field select {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font-size: 16px;
+  padding: 14px 0
+}
+
+.field select {
+  appearance: none;
+  cursor: pointer
+}
+
+.field select option {
+  background: var(--field);
+  color: var(--text)
+}
+
+.field input::placeholder {
+  color: var(--muted)
+}
+
+.field.has-label {
+  flex-direction: row;
+  padding: 6px 14px
+}
+
+.lbl {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0
+}
+
+.lbl b {
+  font-size: 15px;
+  font-weight: 600
+}
+
+.lbl select,
+.lbl input {
+  padding: 2px 0;
+  font-size: 15px
+}
+
+.eye {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px;
+  display: grid;
+  place-items: center
+}
+
+.eye svg {
+  width: 28px;
+  height: 28px
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 16px;
+  flex-wrap: wrap
+}
+
+.chk {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer
+}
+
+.chk input {
+  width: 28px;
+  height: 28px;
+  accent-color: var(--indigo);
+  margin: 0
+}
+
+.link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--indigo);
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none
+}
+
+.primary {
+  width: 100%;
+  min-height: 62px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  cursor: pointer
+}
+
+.primary:hover {
+  background: var(--primary-hover)
+}
+
+.primary svg {
+  width: 30px;
+  height: 30px
+}
+
+.primary:focus-visible,
+.tab:focus-visible,
+.link:focus-visible,
+.outline:focus-visible {
+  outline: 3px solid var(--indigo);
+  outline-offset: 3px
+}
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--text);
+  margin: 22px 0
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--periwinkle)
+}
+
+.cta {
+  background: var(--mist);
+  border-radius: 8px;
+  padding: 18px 36px 24px;
+  text-align: center
+}
+
+.cta b {
+  display: block;
+  font-size: 20px
+}
+
+.outline {
+  width: 100%;
+  margin-top: 10px;
+  min-height: 60px;
+  background: transparent;
+  border: 2px solid var(--indigo);
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--text)
+}
+
+.outline svg {
+  width: 30px;
+  height: 30px
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--mist);
+  border-radius: 8px;
+  padding: 14px 22px;
+  margin: 16px 0 22px;
+  font-size: 13px
+}
+
+.notice svg {
+  width: 36px;
+  height: 36px;
+  flex: none
+}
+
+.msg {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 14px;
+  background: var(--mist)
+}
+
+.msg.err {
+  color: var(--err);
+  border: 1px solid var(--err)
+}
+
+.msg.ok {
+  border: 1px solid var(--indigo)
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: center;
+  margin-top: 14px;
+  flex-wrap: wrap
+}
+
+.foot::before,
+.foot::after {
+  content: "";
+  flex: 1;
+  min-width: 20px;
+  height: 1px;
+  background: var(--periwinkle)
+}
+
+@media (max-width:900px) {
+  .shell {
+    grid-template-columns: 1fr
+  }
+
+  .hero {
+    border-radius: 0 0 36px 36px;
+    padding: 28px 20px
+  }
+
+  .logo {
+    width: 96px;
+    height: 96px;
+    font-size: 20px
+  }
+
+  .feats,
+  .rule,
+  .hero p {
+    display: none
+  }
+
+  .hero h2 {
+    font-size: 16px
+  }
+}
+
+@media (max-width:560px) {
+    .grid {
+    grid-template-columns: minmax(0, 1fr)
+  }
+
+  .tab {
+    padding: 12px 20px;
+    font-size: 16px
+  }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  * {
+    transition: none !important
+  }
+}
+
+/* Light / dark mode switch */
+.theme-toggle {
+  position: absolute;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: 16px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: var(--periwinkle);
+  color: var(--text);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.theme-toggle svg {
+  width: 24px;
+  height: 24px;
+}
+
+.theme-toggle:focus-visible {
+  outline: 3px solid var(--indigo);
+  outline-offset: 3px;
+}
+
+/* Sign-up form layout: wide name/email rows, compact paired rows */
+.signup-form .grid {
+  row-gap: 14px;
+}
+
+.signup-form .sub {
+  font-size: 14px;
+}
+
+.field.compact {
+  min-height: 48px;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.field.compact svg {
+  width: 20px;
+  height: 20px;
+}
+
+.field.compact input {
+  font-size: 13px;
+  padding: 10px 0;
+}
+
+.field.compact .eye {
+  padding: 2px;
+  color: var(--muted);
+}
+
+.field.compact .eye svg {
+  width: 26px;
+  height: 26px;
+}
+
+.signup-form .field.full {
+  min-height: 58px;
+  border-radius: 8px;
+}
+
+.signup-form .primary {
+  margin-top: 32px;
+  min-height: 56px;
+  font-size: 18px;
+}
+
+.signup-form .primary svg {
+  width: 28px;
+  height: 28px;
+}
+
+.signup-form .foot {
+  margin-top: 18px;
+  font-size: 14px;
+}

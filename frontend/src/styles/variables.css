@@ -1,0 +1,39 @@
+/*
+  Theme tokens.
+  Light is the default. Dark overrides the same names when <html> has
+  data-theme="dark" (set by hooks/useTheme.js, which also follows the
+  device setting on first visit).
+*/
+:root {
+  --page: #f7f8fe;          /* page background (form side) */
+  --field: #f4f6fe;         /* inputs and dropdowns */
+  --mist: #dde2f9;          /* info boxes */
+  --periwinkle: #c3cffd;    /* tab bar, toggle button, dividers */
+  --text: #0e1655;
+  --muted: #5a6090;         /* placeholders */
+  --line: #8a8fa8;          /* field borders */
+  --indigo: #3b49b8;        /* links, focus rings, outlines */
+  --primary: #0e1655;       /* main buttons, selected tab */
+  --primary-hover: #1a2480;
+  --on-primary: #ffffff;    /* text on main buttons */
+  --err: #b3261e;
+
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+:root[data-theme="dark"] {
+  --page: #0b0f2e;
+  --field: #12173f;
+  --mist: #1c2257;
+  --periwinkle: #252d6e;
+  --text: #e8ebff;
+  --muted: #a3a9d6;
+  --line: #4a5190;
+  --indigo: #8c98ff;
+  --primary: #4a5ae8;
+  --primary-hover: #6270f0;
+  --on-primary: #ffffff;
+  --err: #ff8a80;
+}

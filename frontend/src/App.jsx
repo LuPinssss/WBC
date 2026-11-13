@@ -1,3 +1,4 @@
+import { lazy, Suspense, useEffect, useState } from "react";
 import HeroPanel from "./components/HeroPanel";
 import AuthTabs from "./components/AuthTabs";
 import LoginForm from "./components/LoginForm";
@@ -6,20 +7,34 @@ import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
 
+const AdminApp = lazy(() => import("./AdminApp.jsx"));
+
 export default function App() {
   const [mode, setMode] = useAuthMode();
   const [theme, toggleTheme] = useTheme();
+  const [isAdmin, setIsAdmin] = useState(window.location.hash === "#/admin");
+
+  useEffect(() => {
+    const onHash = () => setIsAdmin(window.location.hash === "#/admin");
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  if (isAdmin) {
+    return (
+      <Suspense fallback={null}>
+        <AdminApp />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="shell">
       <HeroPanel />
-
       <main className="panel">
         <ThemeToggle theme={theme} onToggle={toggleTheme} />
-
         <div className="box">
           <AuthTabs mode={mode} onChange={setMode} />
-
           {mode === "login" ? (
             <LoginForm onSwitchMode={setMode} />
           ) : (

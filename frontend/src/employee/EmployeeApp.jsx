@@ -3,7 +3,13 @@ import "@fontsource/poppins/500.css";
 import "@fontsource/poppins/600.css";
 import "./styles/employee.css";
 
-import { Routes, Route, Navigate } from "react-router-dom";
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  useInRouterContext,
+} from "react-router-dom";
 import { PrisonerProvider } from "./data/PrisonerContext";
 import EmployeeLayout from "./layouts/EmployeeLayout";
 import Home from "./pages/home";
@@ -12,7 +18,7 @@ import PrisonerForm from "./pages/prisoners/PrisonerForm";
 import PrisonerDetails from "./pages/prisoners/PrisonerDetails";
 import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
 
-export default function EmployeeApp({ theme, onToggleTheme }) {
+function EmployeeRoutes({ theme, onToggleTheme }) {
   return (
     <PrisonerProvider>
       <Routes>
@@ -49,4 +55,13 @@ export default function EmployeeApp({ theme, onToggleTheme }) {
       </Routes>
     </PrisonerProvider>
   );
+}
+
+export default function EmployeeApp({ theme, onToggleTheme }) {
+  const hasRouter = useInRouterContext();
+  const content = (
+    <EmployeeRoutes theme={theme} onToggleTheme={onToggleTheme} />
+  );
+
+  return hasRouter ? content : <BrowserRouter>{content}</BrowserRouter>;
 }

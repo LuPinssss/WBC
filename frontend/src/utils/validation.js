@@ -5,8 +5,6 @@ const REQUIRED_SIGNUP_FIELDS = [
   "username",
   "password",
   "confirmPassword",
-  "role",
-  "purpose",
 ];
 
 const EMAIL_PATTERN = /^\S+@\S+\.\S+$/;

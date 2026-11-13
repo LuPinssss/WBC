@@ -9,12 +9,13 @@ export default function InputField({
   value,
   onChange,
   autoComplete,
+  className = "",
 }) {
   const [showPassword, setShowPassword] = useState(false);
   const isPassword = type === "password";
 
   return (
-    <label className="field">
+    <label className={`field ${className}`.trim()}>
       <Icon name={icon} />
 
       <input

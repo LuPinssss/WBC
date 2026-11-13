@@ -1,10 +1,7 @@
 import { useState } from "react";
 import Icon from "./Icon";
 import InputField from "./InputField";
-import SelectField from "./SelectField";
-import LabeledField from "./LabeledField";
 import FormMessage from "./FormMessage";
-import { ACCOUNT_ROLES, PURPOSES } from "../constants/options";
 import { validateSignup } from "../utils/validation";
 
 const INITIAL_VALUES = {
@@ -14,9 +11,6 @@ const INITIAL_VALUES = {
   username: "",
   password: "",
   confirmPassword: "",
-  role: "",
-  purpose: "",
-  prisonerId: "",
 };
 
 export default function SignupForm({ onSwitchMode }) {
@@ -45,7 +39,7 @@ export default function SignupForm({ onSwitchMode }) {
   };
 
   return (
-    <form onSubmit={handleSubmit} noValidate>
+    <form className="signup-form" onSubmit={handleSubmit} noValidate>
       <h3 className="title">Create An Account</h3>
       <p className="sub">
         Register to access the W.B.C system and manage your profile.
@@ -56,6 +50,7 @@ export default function SignupForm({ onSwitchMode }) {
       <div className="grid">
         <InputField
           icon="user"
+          className="full"
           name="fullName"
           placeholder="Full name"
           value={values.fullName}
@@ -65,6 +60,7 @@ export default function SignupForm({ onSwitchMode }) {
         <InputField
           icon="mail"
           type="email"
+          className="full"
           name="email"
           placeholder="Email Address"
           value={values.email}
@@ -74,6 +70,7 @@ export default function SignupForm({ onSwitchMode }) {
         <InputField
           icon="phone"
           type="tel"
+          className="compact"
           name="phone"
           placeholder="Contact Number"
           value={values.phone}
@@ -82,6 +79,7 @@ export default function SignupForm({ onSwitchMode }) {
         />
         <InputField
           icon="idCard"
+          className="compact"
           name="username"
           placeholder="Username"
           value={values.username}
@@ -91,6 +89,7 @@ export default function SignupForm({ onSwitchMode }) {
         <InputField
           icon="lock"
           type="password"
+          className="compact"
           name="password"
           placeholder="Password"
           value={values.password}
@@ -100,46 +99,13 @@ export default function SignupForm({ onSwitchMode }) {
         <InputField
           icon="lock"
           type="password"
+          className="compact"
           name="confirmPassword"
           placeholder="Confirm Password"
           value={values.confirmPassword}
           onChange={handleChange}
           autoComplete="new-password"
         />
-
-        <SelectField
-          icon="users"
-          label="Account Role"
-          name="role"
-          placeholder="Select your Role"
-          options={ACCOUNT_ROLES}
-          value={values.role}
-          onChange={handleChange}
-        />
-        <SelectField
-          icon="link"
-          label="Relationship / Purpose"
-          name="purpose"
-          placeholder="Select Purpose"
-          options={PURPOSES}
-          value={values.purpose}
-          onChange={handleChange}
-        />
-
-        <LabeledField icon="bars" label="Prisoner ID (If applicable)">
-          <input
-            name="prisonerId"
-            placeholder="Enter the ID of the Prisoner you are related to"
-            value={values.prisonerId}
-            onChange={handleChange}
-          />
-        </LabeledField>
-      </div>
-
-      <div className="notice">
-        <Icon name="alert" />
-        Your account will be reviewed by the system administrator before you can
-        access full features.
       </div>
 
       <button type="submit" className="primary">

@@ -171,7 +171,7 @@ h3.title {
 
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px
 }
 
@@ -465,8 +465,8 @@ h3.title {
 }
 
 @media (max-width:560px) {
-  .grid {
-    grid-template-columns: 1fr
+    .grid {
+    grid-template-columns: minmax(0, 1fr)
   }
 
   .tab {
@@ -505,4 +505,61 @@ h3.title {
 .theme-toggle:focus-visible {
   outline: 3px solid var(--indigo);
   outline-offset: 3px;
+}
+
+/* Sign-up form layout: wide name/email rows, compact paired rows */
+.signup-form .grid {
+  row-gap: 14px;
+}
+
+.signup-form .sub {
+  font-size: 14px;
+}
+
+.field.compact {
+  min-height: 48px;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 8px;
+}
+
+.field.compact svg {
+  width: 20px;
+  height: 20px;
+}
+
+.field.compact input {
+  font-size: 13px;
+  padding: 10px 0;
+}
+
+.field.compact .eye {
+  padding: 2px;
+  color: var(--muted);
+}
+
+.field.compact .eye svg {
+  width: 26px;
+  height: 26px;
+}
+
+.signup-form .field.full {
+  min-height: 58px;
+  border-radius: 8px;
+}
+
+.signup-form .primary {
+  margin-top: 32px;
+  min-height: 56px;
+  font-size: 18px;
+}
+
+.signup-form .primary svg {
+  width: 28px;
+  height: 28px;
+}
+
+.signup-form .foot {
+  margin-top: 18px;
+  font-size: 14px;
 }

@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Pencil, ShieldAlert, ArrowUpRight } from "lucide-react";
+import {
+  ArrowLeft,
+  Pencil,
+  ShieldAlert,
+  ArrowUpRight,
+  UserMinus,
+  Camera,
+} from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
 
 const TABS = [
@@ -12,7 +19,13 @@ const TABS = [
 
 export default function PrisonerDetails() {
   const { id } = useParams();
-  const { prisoners } = usePrisoners();
+  const {
+    prisoners,
+    cells,
+    cellHistory,
+    removePrisonerFromCell,
+    getActiveRestrictionsForPrisoner,
+  } = usePrisoners();
   const [activeTab, setActiveTab] = useState("profile");
 
   const prisoner = prisoners.find((p) => p.id === id);
@@ -28,6 +41,32 @@ export default function PrisonerDetails() {
     );
   }
 
+  const assignedCell = cells.find((c) => c.id === prisoner.currentCell);
+  const activeRules = getActiveRestrictionsForPrisoner(prisoner.id);
+  const historyRows = cellHistory[prisoner.id] || [];
+
+  const singleCellCandidates = cells.filter(
+    (c) =>
+      c.isSingleCell &&
+      c.status !== "Maintenance" &&
+      c.occupants.length === 0 &&
+      (prisoner.classification === "Maximum"
+        ? c.classification === "Maximum"
+        : c.classification !== "Maximum")
+  );
+
+  function handleRemoveFromCell() {
+    const ok = window.confirm(
+      `Remove ${prisoner.firstName} ${prisoner.lastName} from ${prisoner.currentCell}? This change will be recorded in their assignment history.`
+    );
+    if (ok) {
+      removePrisonerFromCell(
+        prisoner.id,
+        "Removed from cell via Prisoner Details"
+      );
+    }
+  }
+
   return (
     <div className="e-page">
       <Link to="/employee/prisoners" className="e-back-link">
@@ -35,14 +74,21 @@ export default function PrisonerDetails() {
       </Link>
 
       <div className="e-head-row">
-        <div>
-          <h1>
-            {prisoner.firstName} {prisoner.lastName}
-          </h1>
-          <p>
-            ID: <strong>{prisoner.id}</strong> • {prisoner.classification}{" "}
-            Security • Status: <strong>{prisoner.status}</strong>
-          </p>
+        <div style={{ display: "flex", alignItems: "center", gap: "18px" }}>
+          <div className="e-photo-box" aria-label="Inmate photo placeholder">
+            <Camera size={26} />
+            <span>Inmate Photo</span>
+            <span>{prisoner.id}</span>
+          </div>
+          <div>
+            <h1>
+              {prisoner.firstName} {prisoner.lastName}
+            </h1>
+            <p>
+              ID: <strong>{prisoner.id}</strong> • {prisoner.classification}{" "}
+              Security • Status: <strong>{prisoner.status}</strong>
+            </p>
+          </div>
         </div>
 
         <div className="e-head-actions">
@@ -57,7 +103,11 @@ export default function PrisonerDetails() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="e-tabs" role="tablist" aria-label="Prisoner detail sections">
+      <div
+        className="e-tabs"
+        role="tablist"
+        aria-label="Prisoner detail sections"
+      >
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -141,12 +191,12 @@ export default function PrisonerDetails() {
               <dd>{prisoner.status}</dd>
             </div>
             <div className="e-dl-row">
-              <dt>Separation Restriction</dt>
+              <dt>Separation Restrictions</dt>
               <dd>
-                {prisoner.separationFlag ? (
+                {activeRules.length > 0 ? (
                   <span className="e-badge-warn">
                     <ShieldAlert size={13} style={{ marginRight: 4 }} />
-                    Flagged
+                    {activeRules.length} Active Rule(s)
                   </span>
                 ) : (
                   "None"
@@ -155,9 +205,24 @@ export default function PrisonerDetails() {
             </div>
           </dl>
 
-          {prisoner.separationFlag && (
+          {activeRules.length > 0 && (
             <div className="e-empty" style={{ marginTop: "16px" }}>
-              <strong>Restriction Reason:</strong> {prisoner.separationNote}
+              <strong>Active Separation Pairs:</strong>
+              <ul style={{ margin: "8px 0 12px", paddingLeft: "18px" }}>
+                {activeRules.map((r) => {
+                  const otherId =
+                    r.prisonerA === prisoner.id ? r.prisonerB : r.prisonerA;
+                  return (
+                    <li key={r.id}>
+                      <strong>{r.id}</strong> ({r.level}) with{" "}
+                      <strong>{otherId}</strong>: {r.reason}
+                    </li>
+                  );
+                })}
+              </ul>
+              <Link to="/employee/restrictions" className="e-btn e-btn-outline">
+                Manage Separation Restrictions <ArrowUpRight size={15} />
+              </Link>
             </div>
           )}
         </section>
@@ -167,15 +232,77 @@ export default function PrisonerDetails() {
       {activeTab === "cell" && (
         <section className="e-card" style={{ maxWidth: "680px" }}>
           <h2>Current Cell Assignment</h2>
+
+          {/* Single-Cell Housing Recommendation */}
+          <div className="e-alert-box" style={{ marginBottom: "16px" }}>
+            <strong>Recommended Housing Type:</strong>{" "}
+            {prisoner.classification === "Maximum" ||
+            prisoner.status === "Isolation" ||
+            activeRules.length > 0 ? (
+              <>
+                <strong>Single Cell</strong> is strongly recommended due to{" "}
+                {prisoner.classification} security classification
+                {activeRules.length > 0 ? " and active separation restrictions" : ""}.{" "}
+                {singleCellCandidates.length > 0 ? (
+                  <span>
+                    Available single cell(s):{" "}
+                    <strong>
+                      {singleCellCandidates.map((c) => c.id).join(", ")}
+                    </strong>
+                    .
+                  </span>
+                ) : (
+                  <span>
+                    No empty compatible single cells available yet —{" "}
+                    <Link to="/employee/cells/new" style={{ fontWeight: 600 }}>
+                      create a Single Cell
+                    </Link>
+                    .
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                Eligible for <strong>Single Cell</strong> or{" "}
+                <strong>Shared {prisoner.classification} Cell</strong>.
+              </>
+            )}
+          </div>
+
           {prisoner.currentCell ? (
-            <p>
-              Currently housed in <strong>{prisoner.currentCell}</strong>.
-            </p>
+            <>
+              <p>
+                Currently housed in{" "}
+                <Link to={`/employee/cells/${prisoner.currentCell}`}>
+                  <strong>{prisoner.currentCell}</strong>
+                </Link>
+                {assignedCell ? ` (${assignedCell.name})` : ""}.
+              </p>
+              {prisoner.tempMaintenanceFrom && (
+                <div className="e-alert-box" style={{ marginTop: 12 }}>
+                  <strong>Temporary Maintenance Transfer:</strong> Relocated
+                  temporarily from{" "}
+                  <strong>{prisoner.tempMaintenanceFrom}</strong> while
+                  maintenance is underway.
+                </div>
+              )}
+              <div className="e-head-actions" style={{ marginTop: 16 }}>
+                <button
+                  type="button"
+                  className="e-btn e-btn-danger"
+                  onClick={handleRemoveFromCell}
+                >
+                  <UserMinus size={16} />
+                  Remove from Cell
+                </button>
+                <Link to="/employee/assignments" className="e-btn e-btn-outline">
+                  Reassign Cell <ArrowUpRight size={16} />
+                </Link>
+              </div>
+            </>
           ) : (
             <>
-              <p className="e-soft">
-                This prisoner has not been assigned to a cell yet.
-              </p>
+              <p className="e-soft">This prisoner is currently unassigned.</p>
               <Link
                 to="/employee/assignments"
                 className="e-btn e-btn-primary"
@@ -201,12 +328,16 @@ export default function PrisonerDetails() {
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>{prisoner.admissionDate}</td>
-                <td>Intake Holding</td>
-                <td>Initial admission booking ({prisoner.caseNumber})</td>
-                <td>Facility Officer</td>
-              </tr>
+              {historyRows.map((h) => (
+                <tr key={h.id}>
+                  <td>{h.date}</td>
+                  <td>
+                    <strong>{h.cell}</strong>
+                  </td>
+                  <td>{h.action}</td>
+                  <td>{h.officer}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

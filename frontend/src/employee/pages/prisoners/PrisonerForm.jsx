@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Save } from "lucide-react";
+import { ArrowLeft, Save, Search } from "lucide-react";
 import { usePrisoners, getNextCaseNumber } from "../../data/PrisonerContext";
-import { CASE_OFFENSES } from "../../data/samplePrisoners";
+import {
+  CASE_OFFENSES,
+  OFFENSE_CLASSIFICATION_MAP,
+} from "../../data/samplePrisoners";
 
 const EMPTY_FORM = {
   firstName: "",
@@ -18,8 +21,6 @@ const EMPTY_FORM = {
   court: "",
   sentenceYears: "",
   classification: "Medium",
-  separationFlag: false,
-  separationNote: "",
 };
 
 export default function PrisonerForm() {
@@ -41,7 +42,24 @@ export default function PrisonerForm() {
       sentenceYears: String(existing.sentenceYears ?? ""),
     };
   });
+
+  const [offenseSearch, setOffenseSearch] = useState(() => {
+    if (!existing) return "";
+    return existing.offense || "";
+  });
+  const [showOffenseDropdown, setShowOffenseDropdown] = useState(false);
   const [errors, setErrors] = useState({});
+  const [bannerError, setBannerError] = useState("");
+
+  const matchingOffenses = useMemo(() => {
+    const q = offenseSearch.trim().toLowerCase();
+    if (!q) return CASE_OFFENSES;
+    return CASE_OFFENSES.filter(
+      (off) =>
+        off.toLowerCase().includes(q) ||
+        (OFFENSE_CLASSIFICATION_MAP[off] || "").toLowerCase().includes(q)
+    );
+  }, [offenseSearch]);
 
   if (isEdit && !existing) {
     return (
@@ -59,17 +77,24 @@ export default function PrisonerForm() {
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: "" }));
     }
+    setBannerError("");
   }
 
-  function handleOffenseChange(selectedOffense) {
+  function selectOffense(selectedOffense) {
+    const mappedClass = OFFENSE_CLASSIFICATION_MAP[selectedOffense];
     setForm((prev) => ({
       ...prev,
       offense: selectedOffense,
+      classification: mappedClass || prev.classification,
       caseNumber:
         !isEdit && selectedOffense
           ? prev.caseNumber || getNextCaseNumber(prisoners)
           : prev.caseNumber,
     }));
+    setOffenseSearch(
+      selectedOffense === "__other__" ? "Other (Specify)" : selectedOffense
+    );
+    setShowOffenseDropdown(false);
     if (errors.offense) {
       setErrors((prev) => ({ ...prev, offense: "" }));
     }
@@ -87,18 +112,13 @@ export default function PrisonerForm() {
     const resolvedOffense =
       form.offense === "__other__" ? form.customOffense.trim() : form.offense;
     if (!resolvedOffense) {
-      nextErrors.offense = "Please select or specify an offense.";
+      nextErrors.offense = "Please search and select an offense from the list.";
     }
 
     const years = Number(form.sentenceYears);
     if (form.sentenceYears === "" || Number.isNaN(years) || years < 0) {
       nextErrors.sentenceYears =
         "Enter a valid sentence duration (0 or more years).";
-    }
-
-    if (form.separationFlag && !form.separationNote.trim()) {
-      nextErrors.separationNote =
-        "Specify the separation conflict reason when flagged.";
     }
 
     setErrors(nextErrors);
@@ -125,12 +145,14 @@ export default function PrisonerForm() {
       court: form.court.trim(),
       sentenceYears: Number(form.sentenceYears),
       classification: form.classification,
-      separationFlag: form.separationFlag,
-      separationNote: form.separationFlag ? form.separationNote.trim() : "",
     };
 
     if (isEdit) {
-      updatePrisoner(existing.id, payload);
+      const res = updatePrisoner(existing.id, payload);
+      if (res && !res.ok) {
+        setBannerError(res.error);
+        return;
+      }
       navigate(`/employee/prisoners/${existing.id}`);
     } else {
       const created = addPrisoner(payload);
@@ -156,8 +178,13 @@ export default function PrisonerForm() {
         </div>
       </div>
 
+      {bannerError && (
+        <div className="e-alert-box is-danger" role="alert">
+          {bannerError}
+        </div>
+      )}
+
       <form className="e-form-stack" onSubmit={handleSubmit} noValidate>
-        {/* Section 1: Personal Information */}
         <section className="e-card">
           <h2>1. Personal Information</h2>
           <div className="e-form-grid">
@@ -235,7 +262,6 @@ export default function PrisonerForm() {
           </div>
         </section>
 
-        {/* Section 2: Custody & Admission Information */}
         <section className="e-card">
           <h2>2. Custody & Admission Information</h2>
           <div className="e-form-grid">
@@ -274,28 +300,80 @@ export default function PrisonerForm() {
           </div>
         </section>
 
-        {/* Section 3: Legal & Case Information */}
         <section className="e-card">
           <h2>3. Legal & Case Information</h2>
           <div className="e-form-grid">
-            <div className="e-field">
-              <label htmlFor="offense">
-                Primary Offense <span className="e-req">*</span>
+            {/* Searchable Case / Offense Engine */}
+            <div className="e-field e-combo-wrap">
+              <label htmlFor="offenseSearchInput">
+                Primary Offense (Search & Select) <span className="e-req">*</span>
               </label>
-              <select
-                id="offense"
-                className={`e-select ${errors.offense ? "has-err" : ""}`}
-                value={form.offense}
-                onChange={(e) => handleOffenseChange(e.target.value)}
-              >
-                <option value="">Select offense...</option>
-                {CASE_OFFENSES.map((off) => (
-                  <option key={off} value={off}>
-                    {off}
-                  </option>
-                ))}
-                <option value="__other__">Other (Specify)</option>
-              </select>
+              <div className="e-search-box" style={{ minWidth: 0 }}>
+                <Search size={16} aria-hidden="true" />
+                <input
+                  id="offenseSearchInput"
+                  type="text"
+                  autoComplete="off"
+                  className={`e-input ${errors.offense ? "has-err" : ""}`}
+                  placeholder="Type to search offense (e.g. Theft, Burglary, Homicide)..."
+                  value={offenseSearch}
+                  onFocus={() => setShowOffenseDropdown(true)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOffenseSearch(val);
+                    setShowOffenseDropdown(true);
+                    if (form.offense && form.offense !== val) {
+                      setForm((prev) => ({ ...prev, offense: "" }));
+                    }
+                  }}
+                />
+              </div>
+
+              {showOffenseDropdown && (
+                <div
+                  className="e-combo-menu"
+                  role="listbox"
+                  aria-label="Matching Offenses"
+                >
+                  {matchingOffenses.map((off) => {
+                    const level = OFFENSE_CLASSIFICATION_MAP[off];
+                    return (
+                      <button
+                        type="button"
+                        key={off}
+                        className={`e-combo-item ${
+                          form.offense === off ? "is-selected" : ""
+                        }`}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          selectOffense(off);
+                        }}
+                      >
+                        <span style={{ fontWeight: 500 }}>{off}</span>
+                        <span className="e-soft" style={{ fontSize: "12px" }}>
+                          {level} Security
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`e-combo-item ${
+                      form.offense === "__other__" ? "is-selected" : ""
+                    }`}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectOffense("__other__");
+                    }}
+                  >
+                    <span style={{ fontWeight: 500 }}>Other (Specify custom offense)</span>
+                    <span className="e-soft" style={{ fontSize: "12px" }}>
+                      Manual
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {errors.offense && (
                 <span className="e-field-err">{errors.offense}</span>
               )}
@@ -357,9 +435,8 @@ export default function PrisonerForm() {
           </div>
         </section>
 
-        {/* Section 4: Security Classification & Separation */}
         <section className="e-card">
-          <h2>4. Security Classification & Separation</h2>
+          <h2>4. Security Classification</h2>
           <div className="e-form-grid">
             <div className="e-field">
               <label htmlFor="classification">
@@ -375,41 +452,13 @@ export default function PrisonerForm() {
                 <option value="Medium">Medium Security</option>
                 <option value="Maximum">Maximum Security</option>
               </select>
+              <span className="e-soft" style={{ fontSize: "12px" }}>
+                Automatically mapped from the selected offense; officers can override if needed.
+              </span>
             </div>
-
-            <div className="e-field" style={{ justifyContent: "center" }}>
-              <label className="e-check-row">
-                <input
-                  type="checkbox"
-                  checked={form.separationFlag}
-                  onChange={(e) => setField("separationFlag", e.target.checked)}
-                />
-                Flag for Separation Restriction
-              </label>
-            </div>
-
-            {form.separationFlag && (
-              <div className="e-field is-full">
-                <label htmlFor="separationNote">
-                  Separation Restriction Note <span className="e-req">*</span>
-                </label>
-                <textarea
-                  id="separationNote"
-                  rows={3}
-                  placeholder="Describe rival inmates, gang conflicts, or co-defendants..."
-                  className={`e-textarea ${errors.separationNote ? "has-err" : ""}`}
-                  value={form.separationNote}
-                  onChange={(e) => setField("separationNote", e.target.value)}
-                />
-                {errors.separationNote && (
-                  <span className="e-field-err">{errors.separationNote}</span>
-                )}
-              </div>
-            )}
           </div>
         </section>
 
-        {/* Form Submit Bar */}
         <div className="e-head-actions">
           <button type="submit" className="e-btn e-btn-primary">
             <Save size={17} />

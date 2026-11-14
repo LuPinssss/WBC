@@ -8,6 +8,7 @@ import {
   Trash2,
   RotateCcw,
   ShieldAlert,
+  ArrowUpDown,
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
 import { CASE_OFFENSES } from "../../data/samplePrisoners";
@@ -47,7 +48,7 @@ function classBadgeClass(level) {
 }
 
 export default function PrisonerList() {
-  const { prisoners, deletePrisoner, resetPrisoners } = usePrisoners();
+  const { prisoners, deletePrisoner, resetAllDemoData } = usePrisoners();
   const saved = useMemo(() => readSavedState(), []);
 
   const [query, setQuery] = useState(saved?.query ?? "");
@@ -55,9 +56,9 @@ export default function PrisonerList() {
   const [statusFilter, setStatusFilter] = useState(saved?.statusFilter ?? "All");
   const [classFilter, setClassFilter] = useState(saved?.classFilter ?? "All");
   const [cellFilter, setCellFilter] = useState(saved?.cellFilter ?? "All");
+  const [sortOrder, setSortOrder] = useState(saved?.sortOrder ?? "oldest");
   const [page, setPage] = useState(saved?.page ?? 1);
 
-  // Build dropdown options from both preset offenses and any custom offense in state
   const offenseOptions = useMemo(() => {
     const set = new Set(CASE_OFFENSES);
     prisoners.forEach((p) => {
@@ -68,7 +69,7 @@ export default function PrisonerList() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return prisoners.filter((p) => {
+    const list = prisoners.filter((p) => {
       const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
       const matchesQuery =
         !q ||
@@ -94,14 +95,23 @@ export default function PrisonerList() {
         matchesCell
       );
     });
-  }, [prisoners, query, caseFilter, statusFilter, classFilter, cellFilter]);
+
+    return sortOrder === "newest" ? [...list].reverse() : list;
+  }, [
+    prisoners,
+    query,
+    caseFilter,
+    statusFilter,
+    classFilter,
+    cellFilter,
+    sortOrder,
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const startIndex = (currentPage - 1) * PAGE_SIZE;
   const paginated = filtered.slice(startIndex, startIndex + PAGE_SIZE);
 
-  // Restore scroll position once after returning to the list
   useEffect(() => {
     if (typeof saved?.scrollY === "number") {
       requestAnimationFrame(() => {
@@ -110,7 +120,6 @@ export default function PrisonerList() {
     }
   }, [saved]);
 
-  // Keep page & filters saved whenever they change
   useEffect(() => {
     try {
       const prev = readSavedState() || {};
@@ -123,13 +132,22 @@ export default function PrisonerList() {
           statusFilter,
           classFilter,
           cellFilter,
+          sortOrder,
           page: currentPage,
         })
       );
     } catch {
       // ignore storage errors
     }
-  }, [query, caseFilter, statusFilter, classFilter, cellFilter, currentPage]);
+  }, [
+    query,
+    caseFilter,
+    statusFilter,
+    classFilter,
+    cellFilter,
+    sortOrder,
+    currentPage,
+  ]);
 
   function rememberScrollBeforeNavigate() {
     try {
@@ -143,6 +161,7 @@ export default function PrisonerList() {
           statusFilter,
           classFilter,
           cellFilter,
+          sortOrder,
           page: currentPage,
           scrollY: window.scrollY,
         })
@@ -156,18 +175,21 @@ export default function PrisonerList() {
     const ok = window.confirm(
       `Remove ${prisoner.firstName} ${prisoner.lastName} (${prisoner.id}) from the simulation list?`
     );
-    if (ok) {
-      deletePrisoner(prisoner.id);
+    if (!ok) return;
+    const result = deletePrisoner(prisoner.id);
+    if (result && !result.ok) {
+      window.alert(result.error);
     }
   }
 
   function handleReset() {
-    resetPrisoners();
+    resetAllDemoData();
     setQuery("");
     setCaseFilter("All");
     setStatusFilter("All");
     setClassFilter("All");
     setCellFilter("All");
+    setSortOrder("oldest");
     setPage(1);
     sessionStorage.removeItem(LIST_STATE_KEY);
   }
@@ -187,8 +209,20 @@ export default function PrisonerList() {
           <button
             type="button"
             className="e-btn e-btn-outline"
+            onClick={() => {
+              setSortOrder((prev) => (prev === "oldest" ? "newest" : "oldest"));
+              setPage(1);
+            }}
+            title="Toggle order between Oldest and Newest additions"
+          >
+            <ArrowUpDown size={16} />
+            {sortOrder === "oldest" ? "Order: Oldest First" : "Order: Newest First"}
+          </button>
+          <button
+            type="button"
+            className="e-btn e-btn-outline"
             onClick={handleReset}
-            title="Restore initial 12 sample prisoners"
+            title="Restore initial sample simulation data"
           >
             <RotateCcw size={16} />
             Reset Demo Data
@@ -327,11 +361,26 @@ export default function PrisonerList() {
                                 alignItems: "center",
                                 gap: "4px",
                                 fontSize: "11px",
+                                fontWeight: 600,
                                 color: "#8A4300",
                               }}
                             >
                               <ShieldAlert size={12} />
                               Separation alert
+                            </span>
+                          )}
+                          {p.tempMaintenanceFrom && (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                fontSize: "11px",
+                                color: "#B26A00",
+                                marginLeft: p.separationFlag ? "8px" : 0,
+                              }}
+                            >
+                              Temp transfer ({p.tempMaintenanceFrom})
                             </span>
                           )}
                         </div>

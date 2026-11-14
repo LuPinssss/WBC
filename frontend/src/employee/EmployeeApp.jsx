@@ -16,6 +16,12 @@ import Home from "./pages/home";
 import PrisonerList from "./pages/prisoners/PrisonerList";
 import PrisonerForm from "./pages/prisoners/PrisonerForm";
 import PrisonerDetails from "./pages/prisoners/PrisonerDetails";
+import CellList from "./pages/cells/CellList";
+import CellForm from "./pages/cells/CellForm";
+import CellDetails from "./pages/cells/CellDetails";
+import CellOccupancy from "./pages/cells/CellOccupancy";
+import RestrictionList from "./pages/restrictions/RestrictionList";
+import RestrictionForm from "./pages/restrictions/RestrictionForm";
 import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
 
 function EmployeeRoutes({ theme, onToggleTheme }) {
@@ -35,8 +41,24 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
           <Route path="prisoners/:id" element={<PrisonerDetails />} />
           <Route path="prisoners/:id/edit" element={<PrisonerForm />} />
 
+          {/* Cell Management Routes */}
+          <Route path="cells" element={<CellList />} />
+          <Route path="cells/new" element={<CellForm />} />
+          <Route path="cells/occupancy" element={<CellOccupancy />} />
+          <Route path="cells/:id" element={<CellDetails />} />
+          <Route path="cells/:id/edit" element={<CellForm />} />
+
+          {/* Separation Restrictions Routes */}
+          <Route path="restrictions" element={<RestrictionList />} />
+          <Route path="restrictions/new" element={<RestrictionForm />} />
+          <Route path="restrictions/:id/edit" element={<RestrictionForm />} />
+
           {EMPLOYEE_NAV_ITEMS.filter(
-            (i) => i.id !== "home" && i.id !== "prisoners"
+            (i) =>
+              i.id !== "home" &&
+              i.id !== "prisoners" &&
+              i.id !== "cells" &&
+              i.id !== "restrictions"
           ).map((item) => (
             <Route
               key={item.id}

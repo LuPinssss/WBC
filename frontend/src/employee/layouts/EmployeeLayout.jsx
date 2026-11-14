@@ -1,35 +1,88 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
-import { PanelLeftClose, PanelLeftOpen, Sun, Moon } from "lucide-react";
+import { PanelLeft, Sun, Moon } from "lucide-react";
 import { EMPLOYEE_NAV_ITEMS } from "../constants/navigation";
+import { usePrisoners } from "../data/PrisonerContext";
 
-export default function EmployeeLayout({ theme, onToggleTheme }) {
+const THEME_STORAGE_KEY = "wbc_employee_theme";
+
+export default function EmployeeLayout({ theme: externalTheme, onToggleTheme }) {
+  const { currentOfficer } = usePrisoners();
   const [collapsed, setCollapsed] = useState(false);
+  const [internalTheme, setInternalTheme] = useState(() => {
+    try {
+      return (
+        localStorage.getItem(THEME_STORAGE_KEY) ||
+        document.documentElement.getAttribute("data-theme") ||
+        "light"
+      );
+    } catch {
+      return "light";
+    }
+  });
+
+  const activeTheme = externalTheme || internalTheme;
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", activeTheme);
+    document.body.setAttribute("data-theme", activeTheme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, activeTheme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTheme]);
+
+  function handleThemeToggle() {
+    if (typeof onToggleTheme === "function") {
+      onToggleTheme();
+    } else {
+      setInternalTheme((prev) => (prev === "dark" ? "light" : "dark"));
+    }
+  }
+
+  const initials = currentOfficer
+    .split(" ")
+    .slice(0, 2)
+    .map((n) => n[0])
+    .join("")
+    .toUpperCase();
 
   return (
-    <div className={`employee-app${collapsed ? " is-collapsed" : ""}`}>
-      <aside className="e-sidebar">
+    <div
+      data-theme={activeTheme}
+      className={`employee-app ${collapsed ? "is-collapsed" : ""}`}
+    >
+      <aside className="e-sidebar" aria-label="Employee navigation">
         <div className="e-brand">
-          <span>WBC</span>
-          <small className="e-label">Employee Portal</small>
+          <span className="e-brand-full">
+            W.B.C
+            <small>Employee Portal</small>
+          </span>
+          <span className="e-brand-mini" aria-hidden="true">
+            WBC
+          </span>
         </div>
 
-        <nav aria-label="Employee navigation">
-          <ul className="e-nav">
-            {EMPLOYEE_NAV_ITEMS.map(({ id, label, to, icon: Icon }) => (
-              <li key={id}>
+        <ul className="e-nav">
+          {EMPLOYEE_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <li key={item.id}>
                 <NavLink
-                  to={to}
-                  title={label}
-                  className={({ isActive }) => `e-nav-link${isActive ? " is-active" : ""}`}
+                  to={item.to}
+                  title={item.label}
+                  className={({ isActive }) =>
+                    `e-nav-link ${isActive ? "is-active" : ""}`
+                  }
                 >
                   <Icon size={20} aria-hidden="true" />
-                  <span className="e-label">{label}</span>
+                  <span className="e-label">{item.label}</span>
                 </NavLink>
               </li>
-            ))}
-          </ul>
-        </nav>
+            );
+          })}
+        </ul>
       </aside>
 
       <div className="e-shell">
@@ -37,29 +90,34 @@ export default function EmployeeLayout({ theme, onToggleTheme }) {
           <button
             type="button"
             className="e-icon-btn"
-            onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={() => setCollapsed((c) => !c)}
           >
-            {collapsed ? <PanelLeftOpen size={20} /> : <PanelLeftClose size={20} />}
+            <PanelLeft size={20} />
           </button>
 
           <div className="e-topbar-right">
             <button
               type="button"
               className="e-icon-btn"
-              onClick={onToggleTheme}
-              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              aria-label={`Switch to ${activeTheme === "dark" ? "light" : "dark"} mode`}
+              title={`Switch to ${activeTheme === "dark" ? "light" : "dark"} mode`}
+              onClick={handleThemeToggle}
             >
-              {theme === "dark" ? <Sun size={20} /> : <Moon size={20} />}
+              {activeTheme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
             </button>
+
             <div className="e-profile">
-              <span className="e-avatar" aria-hidden="true">FO</span>
-              <span className="e-profile-name">Facility Officer</span>
+              <span className="e-avatar" aria-hidden="true">
+                {initials}
+              </span>
+              <span className="e-profile-name">{currentOfficer}</span>
             </div>
           </div>
         </header>
 
-        <main className="e-main">
+        <main>
           <Outlet />
         </main>
       </div>

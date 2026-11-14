@@ -383,3 +383,262 @@
   .e-form-grid,
   .e-detail-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- Cell Liquid-Fill Container, Modals & Activity Feed ---------- */
+.e-cell-tank {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+  border: 2px solid rgba(26, 35, 126, 0.24);
+  background: var(--e-bg);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.e-cell-tank.is-lg {
+  width: 84px;
+  height: 84px;
+  border-radius: 16px;
+}
+.e-cell-liquid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  transition: height 0.35s ease;
+  opacity: 0.28;
+}
+.e-cell-tank.is-available .e-cell-liquid { background: #2E7D32; }
+.e-cell-tank.is-near .e-cell-liquid      { background: #F9A825; opacity: 0.36; }
+.e-cell-tank.is-full .e-cell-liquid      { background: #C62828; }
+.e-cell-tank.is-maint {
+  border-style: dashed;
+  border-color: #B26A00;
+  background: #FFF8E1;
+}
+.e-cell-tank.is-maint .e-cell-liquid { background: #F9A825; opacity: 0.22; }
+.e-cell-tank-label {
+  position: relative;
+  z-index: 1;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--e-ink);
+}
+.e-cell-tank.is-lg .e-cell-tank-label { font-size: 16px; }
+
+.e-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(13, 20, 82, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 100;
+}
+.e-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--e-bg);
+  color: var(--e-ink);
+  border-radius: 14px;
+  padding: 24px;
+  box-shadow: 0 18px 48px rgba(13, 20, 82, 0.24);
+}
+.e-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.e-modal-head h2 { margin: 0; font-size: 20px; font-weight: 600; }
+
+.e-alert-box {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #FFF4E5;
+  border: 1px solid #F9A825;
+  color: #663C00;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 16px;
+}
+.e-alert-box.is-danger {
+  background: #FDECEA;
+  border-color: #C62828;
+  color: #8E1B16;
+}
+
+.e-activity-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.e-activity-item {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--e-surface);
+  font-size: 13px;
+}
+.e-activity-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--e-ink-soft);
+  margin-top: 4px;
+}
+/* ---------- Collapsed Sidebar Brand Fix ---------- */
+.e-brand-mini { display: none; }
+.is-collapsed .e-brand {
+  padding: 0 0 28px;
+  text-align: center;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+}
+.is-collapsed .e-brand-full { display: none; }
+.is-collapsed .e-brand-mini { display: block; }
+.is-collapsed .e-nav-link { justify-content: center; padding: 12px 0; }
+
+/* ---------- Clickable Summary Cards & Mini Orange Delta Badges ---------- */
+.e-stat-btn {
+  text-align: left;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+.e-stat-btn:hover,
+.e-stat-btn:focus-visible {
+  border-color: var(--e-indigo);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(13, 20, 82, 0.1);
+  outline: none;
+}
+.e-stat-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.e-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #FFF0DB;
+  color: #C45500;
+  font-size: 12px;
+  font-weight: 600;
+}
+:root[data-theme="dark"] .e-delta-pill {
+  background: #472B08;
+  color: #FFB74D;
+}
+
+/* ---------- Prisoner Mugshot / ID Photo Placeholder ---------- */
+.e-photo-box {
+  width: 112px;
+  height: 132px;
+  border-radius: 12px;
+  border: 2px dashed rgba(26, 35, 126, 0.28);
+  background: var(--e-surface);
+  color: var(--e-ink-soft);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 8px;
+  flex-shrink: 0;
+}
+.e-photo-box span {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+/* ---------- Direct Dark Theme Support on .employee-app ---------- */
+.employee-app[data-theme="dark"] {
+  --e-indigo: #7986CB;
+  --e-bg: #0A0E2B;
+  --e-surface: #131947;
+  --e-ink: #EEF0FF;
+  --e-ink-soft: #A8AEDA;
+  color-scheme: dark;
+}
+.employee-app[data-theme="dark"] .e-table-wrap,
+.employee-app[data-theme="dark"] .e-input,
+.employee-app[data-theme="dark"] .e-select,
+.employee-app[data-theme="dark"] .e-textarea,
+.employee-app[data-theme="dark"] .e-btn-outline,
+.employee-app[data-theme="dark"] .e-action-icon {
+  border-color: rgba(140, 158, 255, 0.25);
+}
+
+/* ---------- Negative Delta Pill (-1, -2, etc.) ---------- */
+.e-delta-pill.is-neg {
+  background: #FDECEA;
+  color: #B3261E;
+}
+.employee-app[data-theme="dark"] .e-delta-pill.is-neg {
+  background: #421614;
+  color: #FF8A80;
+}
+
+/* ---------- Live Searchable Offense Dropdown ---------- */
+.e-combo-wrap {
+  position: relative;
+}
+.e-combo-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid rgba(26, 35, 126, 0.24);
+  background: var(--e-bg);
+  box-shadow: 0 12px 28px rgba(13, 20, 82, 0.18);
+  z-index: 40;
+  padding: 4px;
+}
+.e-combo-item {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--e-ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.e-combo-item:hover,
+.e-combo-item.is-selected {
+  background: var(--e-surface);
+}
+
+/* ---------- Highlighted Restriction Row ---------- */
+@keyframes ePulseHighlight {
+  0%   { background-color: rgba(249, 168, 37, 0.34); }
+  100% { background-color: rgba(249, 168, 37, 0.12); }
+}
+.e-row-highlighted {
+  background-color: rgba(249, 168, 37, 0.14) !important;
+  outline: 2px solid #F9A825;
+  outline-offset: -2px;
+  animation: ePulseHighlight 1.2s ease-out;
+}

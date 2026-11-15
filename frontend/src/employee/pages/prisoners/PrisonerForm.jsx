@@ -153,7 +153,11 @@ export default function PrisonerForm() {
         setBannerError(res.error);
         return;
       }
-      navigate(`/employee/prisoners/${existing.id}`);
+      navigate(`/employee/prisoners/${existing.id}`, {
+        state: {
+          releasedRestrictionNotices: res.releasedRestrictionNotices || [],
+        },
+      });
     } else {
       const created = addPrisoner(payload);
       navigate(`/employee/prisoners/${created.id}`);
@@ -366,7 +370,9 @@ export default function PrisonerForm() {
                       selectOffense("__other__");
                     }}
                   >
-                    <span style={{ fontWeight: 500 }}>Other (Specify custom offense)</span>
+                    <span style={{ fontWeight: 500 }}>
+                      Other (Specify custom offense)
+                    </span>
                     <span className="e-soft" style={{ fontSize: "12px" }}>
                       Manual
                     </span>

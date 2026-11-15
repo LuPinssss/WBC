@@ -12,8 +12,12 @@ import {
   X,
   ArrowUpRight,
   ArrowUpDown,
+  ArrowRightLeft,
 } from "lucide-react";
-import { usePrisoners } from "../../data/PrisonerContext";
+import {
+  usePrisoners,
+  isClassificationCompatible,
+} from "../../data/PrisonerContext";
 
 export default function RestrictionList() {
   const {
@@ -22,13 +26,19 @@ export default function RestrictionList() {
     cells,
     updateRestriction,
     deleteRestriction,
+    movePrisonerToCell,
   } = usePrisoners();
 
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [levelFilter, setLevelFilter] = useState("All");
-  const [sortOrder, setSortOrder] = useState("newest"); // "newest" | "oldest"
+  const [sortOrder, setSortOrder] = useState("newest");
   const [previewPrisonerId, setPreviewPrisonerId] = useState(null);
+
+  // Same-cell conflict resolution modal state
+  const [resolveConflict, setResolveConflict] = useState(null);
+  const [selectedMoverId, setSelectedMoverId] = useState("");
+  const [targetCellId, setTargetCellId] = useState("");
 
   const previewPrisoner = useMemo(
     () => prisoners.find((p) => p.id === previewPrisonerId) || null,
@@ -54,9 +64,11 @@ export default function RestrictionList() {
     const list = restrictions.filter((r) => {
       const pA = prisoners.find((p) => p.id === r.prisonerA);
       const pB = prisoners.find((p) => p.id === r.prisonerB);
-      const text = `${r.id} ${r.prisonerA} ${r.prisonerB} ${pA?.firstName || ""} ${
-        pA?.lastName || ""
-      } ${pB?.firstName || ""} ${pB?.lastName || ""} ${r.reason}`.toLowerCase();
+      const text = `${r.id} ${r.prisonerA} ${r.prisonerB} ${
+        pA?.firstName || ""
+      } ${pA?.lastName || ""} ${pB?.firstName || ""} ${pB?.lastName || ""} ${
+        r.reason
+      }`.toLowerCase();
 
       const matchesQuery = !q || text.includes(q);
       const matchesStatus =
@@ -65,7 +77,6 @@ export default function RestrictionList() {
       return matchesQuery && matchesStatus && matchesLevel;
     });
 
-    // restrictions state prepends new records (newest first by default)
     return sortOrder === "oldest" ? [...list].reverse() : list;
   }, [restrictions, prisoners, query, statusFilter, levelFilter, sortOrder]);
 
@@ -85,6 +96,53 @@ export default function RestrictionList() {
     );
     if (ok) {
       deleteRestriction(rule.id);
+    }
+  }
+
+  function openResolveModal(conflict) {
+    setResolveConflict(conflict);
+    setSelectedMoverId(conflict.prisonerB);
+    setTargetCellId("");
+  }
+
+  const moverPrisoner = prisoners.find((p) => p.id === selectedMoverId);
+  const eligibleCells =
+    resolveConflict && moverPrisoner
+      ? cells.filter(
+          (c) =>
+            !c.isTempHolding &&
+            c.id !== resolveConflict.cellId &&
+            c.status !== "Maintenance" &&
+            c.occupants.length < c.capacity &&
+            isClassificationCompatible(
+              moverPrisoner.classification,
+              c.classification
+            ) &&
+            !c.occupants.some((occId) =>
+              restrictions.some(
+                (r) =>
+                  r.status === "Active" &&
+                  ((r.prisonerA === moverPrisoner.id && r.prisonerB === occId) ||
+                    (r.prisonerB === moverPrisoner.id && r.prisonerA === occId))
+              )
+            )
+        )
+      : [];
+
+  function handleConfirmResolve() {
+    if (!resolveConflict || !moverPrisoner || !targetCellId) return;
+    const otherId =
+      selectedMoverId === resolveConflict.prisonerA
+        ? resolveConflict.prisonerB
+        : resolveConflict.prisonerA;
+    const res = movePrisonerToCell(
+      moverPrisoner.id,
+      targetCellId,
+      `Separated from ${otherId} (${resolveConflict.id}) via Separation Restrictions`
+    );
+    if (res.ok) {
+      setResolveConflict(null);
+      setTargetCellId("");
     }
   }
 
@@ -108,7 +166,9 @@ export default function RestrictionList() {
             title="Toggle order between Newest and Oldest restrictions"
           >
             <ArrowUpDown size={16} />
-            {sortOrder === "newest" ? "Order: Newest First" : "Order: Oldest First"}
+            {sortOrder === "newest"
+              ? "Order: Newest First"
+              : "Order: Oldest First"}
           </button>
 
           <Link to="/employee/restrictions/new" className="e-btn e-btn-primary">
@@ -120,14 +180,43 @@ export default function RestrictionList() {
 
       {sameCellConflicts.length > 0 && (
         <div className="e-alert-box is-danger" role="alert">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              fontWeight: 600,
+            }}
+          >
             <AlertTriangle size={18} />
             {sameCellConflicts.length} Active Same-Cell Conflict(s) Detected
           </div>
           {sameCellConflicts.map((c) => (
-            <div key={c.id} style={{ marginTop: "6px" }}>
-              Cell <strong>{c.cellId}</strong> ({c.cellName}) houses restricted pair{" "}
-              <strong>{c.prisonerA}</strong> and <strong>{c.prisonerB}</strong> ({c.id}).
+            <div
+              key={c.id}
+              style={{
+                marginTop: "8px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "12px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span>
+                Cell <strong>{c.cellId}</strong> ({c.cellName}) houses
+                restricted pair <strong>{c.prisonerA}</strong> and{" "}
+                <strong>{c.prisonerB}</strong> ({c.id}).
+              </span>
+              <button
+                type="button"
+                className="e-btn e-btn-danger"
+                style={{ padding: "5px 12px", fontSize: "12px" }}
+                onClick={() => openResolveModal(c)}
+              >
+                <ArrowRightLeft size={14} />
+                Resolve
+              </button>
             </div>
           ))}
         </div>
@@ -265,29 +354,31 @@ export default function RestrictionList() {
                     <div className="e-row-actions">
                       <Link
                         to={`/employee/restrictions/${r.id}/edit`}
-                        className="e-action-icon"
-                        title="Edit Restriction"
+                        className="e-action-icon e-action-btn"
                         aria-label={`Edit ${r.id}`}
                       >
-                        <Pencil size={15} />
+                        <Pencil size={15} /> Edit
                       </Link>
                       <button
                         type="button"
-                        className="e-action-icon"
-                        title={
-                          r.status === "Active" ? "Set Inactive" : "Set Active"
+                        className="e-action-icon e-action-btn"
+                        aria-label={
+                          r.status === "Active"
+                            ? `Deactivate ${r.id}`
+                            : `Activate ${r.id}`
                         }
                         onClick={() => handleToggleStatus(r)}
                       >
-                        <Power size={15} />
+                        <Power size={15} />{" "}
+                        {r.status === "Active" ? "Deactivate" : "Activate"}
                       </button>
                       <button
                         type="button"
-                        className="e-action-icon is-delete"
-                        title="Remove Restriction"
+                        className="e-action-icon e-action-btn is-delete"
+                        aria-label={`Delete ${r.id}`}
                         onClick={() => handleDelete(r)}
                       >
-                        <Trash2 size={15} />
+                        <Trash2 size={15} /> Delete
                       </button>
                     </div>
                   </td>
@@ -297,6 +388,149 @@ export default function RestrictionList() {
           </tbody>
         </table>
       </div>
+
+      {/* Same-Cell Conflict Resolution Modal */}
+      {resolveConflict && (
+        <div
+          className="e-modal-backdrop"
+          onClick={() => setResolveConflict(null)}
+        >
+          <div
+            className="e-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Resolve Same-Cell Conflict"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="e-modal-head">
+              <div>
+                <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <AlertTriangle size={20} color="#C62828" />
+                  Resolve Same-Cell Conflict ({resolveConflict.id})
+                </h2>
+                <p className="e-soft" style={{ margin: "4px 0 0" }}>
+                  Move either <strong>{resolveConflict.prisonerA}</strong> or{" "}
+                  <strong>{resolveConflict.prisonerB}</strong> out of{" "}
+                  <strong>
+                    {resolveConflict.cellId} ({resolveConflict.cellName})
+                  </strong>
+                  .
+                </p>
+              </div>
+              <button
+                type="button"
+                className="e-icon-btn"
+                aria-label="Close popup"
+                onClick={() => setResolveConflict(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="e-field" style={{ marginBottom: "14px" }}>
+              <label htmlFor="resolveMoverSelect">
+                Select Prisoner to Transfer Out of {resolveConflict.cellId}
+              </label>
+              <select
+                id="resolveMoverSelect"
+                className="e-select"
+                value={selectedMoverId}
+                onChange={(e) => {
+                  setSelectedMoverId(e.target.value);
+                  setTargetCellId("");
+                }}
+              >
+                {[resolveConflict.prisonerA, resolveConflict.prisonerB].map(
+                  (pid) => {
+                    const p = prisoners.find((item) => item.id === pid);
+                    return (
+                      <option key={pid} value={pid}>
+                        {pid} — {p ? `${p.firstName} ${p.lastName}` : pid} (
+                        {p?.classification} Security)
+                      </option>
+                    );
+                  }
+                )}
+              </select>
+            </div>
+
+            {eligibleCells.length > 0 ? (
+              <>
+                <div className="e-field" style={{ marginBottom: "18px" }}>
+                  <label htmlFor="resolveTargetCell">
+                    Select Compatible Destination Cell (
+                    {moverPrisoner?.classification} Security)
+                  </label>
+                  <select
+                    id="resolveTargetCell"
+                    className="e-select"
+                    value={targetCellId}
+                    onChange={(e) => setTargetCellId(e.target.value)}
+                  >
+                    <option value="">
+                      Choose an available compatible cell...
+                    </option>
+                    {eligibleCells.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.id} — {c.name} ({c.classification} •{" "}
+                        {c.occupants.length}/{c.capacity} occupied)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="e-head-actions">
+                  <button
+                    type="button"
+                    className="e-btn e-btn-primary"
+                    disabled={!targetCellId}
+                    onClick={handleConfirmResolve}
+                  >
+                    <ArrowRightLeft size={16} />
+                    Move Prisoner to Selected Cell
+                  </button>
+                  <button
+                    type="button"
+                    className="e-btn e-btn-outline"
+                    onClick={() => setResolveConflict(null)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="e-alert-box is-danger">
+                  <strong>No Compatible Available Cell Found:</strong> No open
+                  cells currently match{" "}
+                  <strong>{moverPrisoner?.classification} Security</strong> for{" "}
+                  <strong>
+                    {moverPrisoner?.firstName} {moverPrisoner?.lastName}
+                  </strong>
+                  . Create a new compatible cell in Cell Management first.
+                </div>
+                <div className="e-head-actions">
+                  <Link
+                    to="/employee/cells/new"
+                    className="e-btn e-btn-primary"
+                    onClick={() => setResolveConflict(null)}
+                  >
+                    <Plus size={16} />
+                    Go to Add New Cell
+                  </Link>
+                  <button
+                    type="button"
+                    className="e-btn e-btn-outline"
+                    onClick={() => setResolveConflict(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Prisoner Quick Profile Popup Modal */}
       {previewPrisoner && (

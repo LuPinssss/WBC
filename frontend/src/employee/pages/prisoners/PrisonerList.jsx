@@ -409,30 +409,27 @@ export default function PrisonerList() {
                       <div className="e-row-actions">
                         <Link
                           to={`/employee/prisoners/${p.id}`}
-                          className="e-action-icon"
-                          title="View Details"
+                          className="e-action-icon e-action-btn"
                           aria-label={`View ${p.firstName} ${p.lastName}`}
                           onClick={rememberScrollBeforeNavigate}
                         >
-                          <Eye size={16} />
+                          <Eye size={16} /> View
                         </Link>
                         <Link
                           to={`/employee/prisoners/${p.id}/edit`}
-                          className="e-action-icon"
-                          title="Edit Prisoner"
+                          className="e-action-icon e-action-btn"
                           aria-label={`Edit ${p.firstName} ${p.lastName}`}
                           onClick={rememberScrollBeforeNavigate}
                         >
-                          <Pencil size={16} />
+                          <Pencil size={16} /> Edit
                         </Link>
                         <button
                           type="button"
-                          className="e-action-icon is-delete"
-                          title="Delete / Remove Record"
+                          className="e-action-icon e-action-btn is-delete"
                           aria-label={`Delete ${p.firstName} ${p.lastName}`}
                           onClick={() => handleDelete(p)}
                         >
-                          <Trash2 size={16} />
+                          <Trash2 size={16} /> Delete
                         </button>
                       </div>
                     </td>

@@ -22,6 +22,9 @@ import CellDetails from "./pages/cells/CellDetails";
 import CellOccupancy from "./pages/cells/CellOccupancy";
 import RestrictionList from "./pages/restrictions/RestrictionList";
 import RestrictionForm from "./pages/restrictions/RestrictionForm";
+import AssignmentList from "./pages/assignments/AssignmentList";
+import NewAssignment from "./pages/assignments/NewAssignment";
+import AssignmentHistory from "./pages/assignments/AssignmentHistory";
 import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
 
 function EmployeeRoutes({ theme, onToggleTheme }) {
@@ -53,12 +56,18 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
           <Route path="restrictions/new" element={<RestrictionForm />} />
           <Route path="restrictions/:id/edit" element={<RestrictionForm />} />
 
+          {/* Cell Assignments Routes */}
+          <Route path="assignments" element={<AssignmentList />} />
+          <Route path="assignments/new" element={<NewAssignment />} />
+          <Route path="assignments/history" element={<AssignmentHistory />} />
+
           {EMPLOYEE_NAV_ITEMS.filter(
             (i) =>
               i.id !== "home" &&
               i.id !== "prisoners" &&
               i.id !== "cells" &&
-              i.id !== "restrictions"
+              i.id !== "restrictions" &&
+              i.id !== "assignments"
           ).map((item) => (
             <Route
               key={item.id}

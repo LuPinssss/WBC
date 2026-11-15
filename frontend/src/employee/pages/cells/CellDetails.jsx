@@ -7,6 +7,7 @@ import {
   UserMinus,
   Wrench,
   CheckCircle2,
+  Search,
   X,
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
@@ -25,10 +26,13 @@ export default function CellDetails() {
   } = usePrisoners();
 
   const [showBringBackModal, setShowBringBackModal] = useState(false);
+  const [occupantQuery, setOccupantQuery] = useState("");
 
   const cell = cells.find((c) => c.id === id);
 
-  const backTo = fromOccupancy ? "/employee/cells/occupancy" : "/employee/cells";
+  const backTo = fromOccupancy
+    ? "/employee/cells/occupancy"
+    : "/employee/cells";
   const backState = fromOccupancy ? fromOccupancy : undefined;
   const backLabel = fromOccupancy
     ? `Back to Occupancy Review (${fromOccupancy.building} → ${fromOccupancy.block})`
@@ -53,6 +57,16 @@ export default function CellDetails() {
     cell.capacity > 0
       ? Math.min(100, Math.round((cell.occupants.length / cell.capacity) * 100))
       : 0;
+
+  const q = occupantQuery.trim().toLowerCase();
+  const visibleOccupants = cell.occupants.filter((pid) => {
+    if (!q) return true;
+    const p = prisoners.find((item) => item.id === pid);
+    const hay = `${pid} ${p?.firstName || ""} ${p?.lastName || ""} ${
+      p?.offense || ""
+    } ${p?.classification || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
 
   function handleRemoveOccupant(prisoner) {
     const ok = window.confirm(
@@ -81,8 +95,8 @@ export default function CellDetails() {
         <div>
           <h1>{cell.name}</h1>
           <p>
-            Cell ID: <strong>{cell.id}</strong> • {cell.classification} Security • Status:{" "}
-            <strong>{cell.status}</strong>
+            Cell ID: <strong>{cell.id}</strong> • {cell.classification}{" "}
+            Security • Status: <strong>{cell.status}</strong>
           </p>
         </div>
 
@@ -109,7 +123,14 @@ export default function CellDetails() {
 
       {cell.status === "Maintenance" && (
         <div className="e-alert-box">
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600 }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "8px",
+              fontWeight: 600,
+            }}
+          >
             <Wrench size={16} />
             Cell Currently Under Maintenance
           </div>
@@ -130,11 +151,20 @@ export default function CellDetails() {
       <div className="e-detail-grid" style={{ marginBottom: "24px" }}>
         <section className="e-card">
           <h2>Cell Overview & Fill Level</h2>
-          <div style={{ display: "flex", alignItems: "center", gap: "20px", marginBottom: "16px" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "20px",
+              marginBottom: "16px",
+            }}
+          >
             <div className={`${getTankClass(cell)} is-lg`}>
               <div
                 className="e-cell-liquid"
-                style={{ height: `${cell.status === "Maintenance" ? 100 : pct}%` }}
+                style={{
+                  height: `${cell.status === "Maintenance" ? 100 : pct}%`,
+                }}
               />
               <span className="e-cell-tank-label">
                 {cell.status === "Maintenance"
@@ -147,7 +177,9 @@ export default function CellDetails() {
                 {cell.occupants.length} / {cell.capacity} Beds Occupied ({pct}%)
               </div>
               <p className="e-soft" style={{ margin: "4px 0 0" }}>
-                {cell.isSingleCell ? "Single Occupancy Unit" : "Multi-Occupancy Unit"}
+                {cell.isSingleCell
+                  ? "Single Occupancy Unit"
+                  : "Multi-Occupancy Unit"}
               </p>
             </div>
           </div>
@@ -173,12 +205,47 @@ export default function CellDetails() {
         </section>
 
         <section className="e-card">
-          <h2>Assigned Prisoners ({cell.occupants.length})</h2>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "10px",
+              flexWrap: "wrap",
+              marginBottom: "12px",
+            }}
+          >
+            <h2 style={{ margin: 0 }}>
+              Assigned Prisoners ({cell.occupants.length})
+            </h2>
+            {cell.occupants.length > 0 && (
+              <div className="e-search-box" style={{ maxWidth: "250px" }}>
+                <Search size={15} aria-hidden="true" />
+                <input
+                  type="text"
+                  className="e-input"
+                  placeholder="Search assigned inmate..."
+                  value={occupantQuery}
+                  onChange={(e) => setOccupantQuery(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
           {cell.occupants.length === 0 ? (
-            <p className="e-empty">No prisoners are currently housed in this cell.</p>
+            <p className="e-empty">
+              No prisoners are currently housed in this cell.
+            </p>
+          ) : visibleOccupants.length === 0 ? (
+            <p className="e-empty">
+              No assigned prisoner matches "{occupantQuery}".
+            </p>
           ) : (
-            <ul className="e-list">
-              {cell.occupants.map((pid) => {
+            <ul
+              className="e-list"
+              style={{ maxHeight: "340px", overflowY: "auto" }}
+            >
+              {visibleOccupants.map((pid) => {
                 const p = prisoners.find((item) => item.id === pid);
                 return (
                   <li
@@ -195,12 +262,14 @@ export default function CellDetails() {
                         to={`/employee/prisoners/${pid}`}
                         style={{ fontWeight: 600, color: "var(--e-indigo)" }}
                       >
-                        {pid} — {p ? `${p.firstName} ${p.lastName}` : "Unknown"}
+                        {pid} —{" "}
+                        {p ? `${p.firstName} ${p.lastName}` : "Unknown"}
                       </Link>
                       {p && (
                         <div className="e-soft" style={{ fontSize: "12px" }}>
                           {p.offense} • {p.classification}
-                          {p.tempMaintenanceFrom && ` • Temp from ${p.tempMaintenanceFrom}`}
+                          {p.tempMaintenanceFrom &&
+                            ` • Temp from ${p.tempMaintenanceFrom}`}
                         </div>
                       )}
                     </div>
@@ -264,7 +333,10 @@ export default function CellDetails() {
               </div>
               <div className="e-card">
                 <div className="e-stat-value" style={{ fontSize: "30px" }}>
-                  {Math.min(displacedPrisoners.length, cell.capacity - cell.occupants.length)}
+                  {Math.min(
+                    displacedPrisoners.length,
+                    cell.capacity - cell.occupants.length
+                  )}
                 </div>
                 <div className="e-stat-label">Returning to {cell.id}</div>
               </div>
@@ -272,7 +344,9 @@ export default function CellDetails() {
 
             {displacedPrisoners.length === 0 ? (
               <p className="e-empty" style={{ marginBottom: "16px" }}>
-                No prisoners are currently marked as temporarily transferred from {cell.id}. Confirming will set {cell.id} back to Available.
+                No prisoners are currently marked as temporarily transferred
+                from {cell.id}. Confirming will set {cell.id} back to
+                Available.
               </p>
             ) : (
               <div className="e-table-wrap" style={{ marginBottom: "16px" }}>
@@ -288,10 +362,14 @@ export default function CellDetails() {
                   <tbody>
                     {displacedPrisoners.map((p) => (
                       <tr key={p.id}>
-                        <td><strong>{p.id}</strong></td>
+                        <td>
+                          <strong>{p.id}</strong>
+                        </td>
                         <td>{p.lastName}</td>
                         <td>{p.currentCell || "Unassigned"}</td>
-                        <td><strong>{cell.id}</strong></td>
+                        <td>
+                          <strong>{cell.id}</strong>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

@@ -295,7 +295,10 @@ export default function PrisonerDetails() {
                   <UserMinus size={16} />
                   Remove from Cell
                 </button>
-                <Link to="/employee/assignments" className="e-btn e-btn-outline">
+                <Link
+                  to={`/employee/assignments/new?prisoner=${prisoner.id}`}
+                  className="e-btn e-btn-outline"
+                >
                   Reassign Cell <ArrowUpRight size={16} />
                 </Link>
               </div>
@@ -304,11 +307,11 @@ export default function PrisonerDetails() {
             <>
               <p className="e-soft">This prisoner is currently unassigned.</p>
               <Link
-                to="/employee/assignments"
+                to={`/employee/assignments/new?prisoner=${prisoner.id}`}
                 className="e-btn e-btn-primary"
                 style={{ marginTop: "12px" }}
               >
-                Go to Cell Assignments <ArrowUpRight size={16} />
+                Assign to Cell <ArrowUpRight size={16} />
               </Link>
             </>
           )}

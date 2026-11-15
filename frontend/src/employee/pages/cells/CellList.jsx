@@ -434,7 +434,14 @@ export default function CellList() {
                     <td>
                       <strong>{c.occupants.length}</strong> prisoner(s)
                     </td>
-                    <td>{c.capacity}</td>
+                    <td>
+                      <div>
+                        <strong>{c.capacity}</strong>
+                      </div>
+                      <div className="e-soft" style={{ fontSize: "11px" }}>
+                        {pct}% filled
+                      </div>
+                    </td>
                     <td>{c.block || <span className="e-soft">—</span>}</td>
                     <td>{c.building || <span className="e-soft">—</span>}</td>
                     <td>
@@ -451,21 +458,19 @@ export default function CellList() {
                       <div className="e-row-actions">
                         <button
                           type="button"
-                          className="e-action-icon"
-                          title="Quick View Cell"
+                          className="e-action-icon e-action-btn"
                           aria-label={`Quick view ${c.name}`}
                           onClick={() => setQuickCellId(c.id)}
                         >
-                          <Eye size={16} />
+                          <Eye size={16} /> View
                         </button>
                         <Link
                           to={`/employee/cells/${c.id}/edit`}
-                          className="e-action-icon"
-                          title="Edit Cell"
+                          className="e-action-icon e-action-btn"
                           aria-label={`Edit ${c.name}`}
                           onClick={rememberScrollBeforeNavigate}
                         >
-                          <Pencil size={16} />
+                          <Pencil size={16} /> Edit
                         </Link>
                       </div>
                     </td>
@@ -582,6 +587,12 @@ export default function CellList() {
                 <div style={{ fontSize: "14px" }}>
                   <strong>{quickCell.occupants.length}</strong> of{" "}
                   <strong>{quickCell.capacity}</strong> beds occupied (
+                  {quickCell.capacity > 0
+                    ? Math.round(
+                        (quickCell.occupants.length / quickCell.capacity) * 100
+                      )
+                    : 0}
+                  % •{" "}
                   {Math.max(0, quickCell.capacity - quickCell.occupants.length)}{" "}
                   available)
                 </div>

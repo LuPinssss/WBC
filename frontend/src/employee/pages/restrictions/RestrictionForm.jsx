@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
@@ -6,11 +6,131 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   Plus,
+  Search,
 } from "lucide-react";
 import {
   usePrisoners,
   isClassificationCompatible,
 } from "../../data/PrisonerContext";
+
+function PrisonerSearchPicker({
+  id,
+  label,
+  prisoners,
+  selectedId,
+  disabledId,
+  disabled,
+  onSelect,
+}) {
+  const [query, setQuery] = useState(() => {
+    const found = prisoners.find((p) => p.id === selectedId);
+    return found
+      ? `${found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
+      : "";
+  });
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!selectedId) {
+      setQuery("");
+      return;
+    }
+    const found = prisoners.find((p) => p.id === selectedId);
+    if (found) {
+      setQuery(
+        `${found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
+      );
+    }
+  }, [selectedId, prisoners]);
+
+  useEffect(() => {
+    function onDocDown(e) {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, []);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return prisoners.filter((p) => {
+      if (p.id === disabledId) return false;
+      if (!q) return true;
+      return `${p.id} ${p.firstName} ${p.lastName} ${p.classification} ${
+        p.currentCell || "unassigned"
+      }`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [prisoners, query, disabledId]);
+
+  return (
+    <div className="e-field" ref={wrapRef}>
+      <label htmlFor={id}>
+        {label} <span className="e-req">*</span>
+      </label>
+      <div className="e-combo-wrap">
+        <div className="e-search-box" style={{ maxWidth: "100%" }}>
+          <Search size={16} aria-hidden="true" />
+          <input
+            id={id}
+            type="text"
+            autoComplete="off"
+            disabled={disabled}
+            className="e-input"
+            placeholder="Search by prisoner name, ID, security level, or cell..."
+            value={query}
+            onFocus={() => !disabled && setOpen(true)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOpen(true);
+              if (selectedId) onSelect("");
+            }}
+          />
+        </div>
+
+        {open && !disabled && (
+          <div className="e-combo-menu" role="listbox" aria-label={label}>
+            {matches.length === 0 ? (
+              <div className="e-combo-empty">
+                No matching inmates found for "{query}".
+              </div>
+            ) : (
+              matches.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  className={`e-combo-item ${
+                    selectedId === p.id ? "is-selected" : ""
+                  }`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onSelect(p.id);
+                    setQuery(
+                      `${p.id} — ${p.firstName} ${p.lastName} (${p.classification})`
+                    );
+                    setOpen(false);
+                  }}
+                >
+                  <span>
+                    <strong>{p.id}</strong> — {p.firstName} {p.lastName}
+                  </span>
+                  <span className="e-soft">
+                    {p.classification}
+                    {p.currentCell ? ` • Cell ${p.currentCell}` : " • Unassigned"}
+                  </span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function RestrictionForm() {
   const { id } = useParams();
@@ -48,7 +168,7 @@ export default function RestrictionForm() {
   });
 
   const [error, setError] = useState("");
-  const [conflictModal, setConflictModal] = useState(null); // { cellId, cellName, prisonerAId, prisonerBId }
+  const [conflictModal, setConflictModal] = useState(null);
   const [selectedMoverId, setSelectedMoverId] = useState("");
   const [targetCellId, setTargetCellId] = useState("");
 
@@ -66,10 +186,7 @@ export default function RestrictionForm() {
   const activePrisoners = prisoners.filter((p) => p.status !== "Released");
   const today = new Date().toISOString().slice(0, 10);
 
-  function checkAndPromptSameCell(pAId, pBId) {
-    const sharedCell = cells.find(
-      (c) => c.occupants.includes(pAId) && c.occupants.includes(pBId)
-    );
+  function openConflictModal(sharedCell, pAId, pBId) {
     if (!sharedCell) {
       navigate("/employee/restrictions");
       return;
@@ -87,7 +204,7 @@ export default function RestrictionForm() {
   function handleSubmit(e) {
     e.preventDefault();
     if (!form.prisonerA || !form.prisonerB) {
-      setError("Select both prisoners for the separation pair.");
+      setError("Search and select both prisoners for the separation pair.");
       return;
     }
     if (form.prisonerA === form.prisonerB) {
@@ -106,7 +223,12 @@ export default function RestrictionForm() {
         reason: form.reason.trim(),
       });
       if (form.status === "Active") {
-        checkAndPromptSameCell(existing.prisonerA, existing.prisonerB);
+        const sharedCell = cells.find(
+          (c) =>
+            c.occupants.includes(existing.prisonerA) &&
+            c.occupants.includes(existing.prisonerB)
+        );
+        openConflictModal(sharedCell, existing.prisonerA, existing.prisonerB);
       } else {
         navigate("/employee/restrictions");
       }
@@ -119,7 +241,14 @@ export default function RestrictionForm() {
       return;
     }
 
-    checkAndPromptSameCell(form.prisonerA, form.prisonerB);
+    const sharedCell =
+      res.sharedCell ||
+      cells.find(
+        (c) =>
+          c.occupants.includes(form.prisonerA) &&
+          c.occupants.includes(form.prisonerB)
+      );
+    openConflictModal(sharedCell, form.prisonerA, form.prisonerB);
   }
 
   const moverPrisoner = prisoners.find((p) => p.id === selectedMoverId);
@@ -127,6 +256,7 @@ export default function RestrictionForm() {
     conflictModal && moverPrisoner
       ? cells.filter(
           (c) =>
+            !c.isTempHolding &&
             c.id !== conflictModal.cellId &&
             c.status !== "Maintenance" &&
             c.occupants.length < c.capacity &&
@@ -175,7 +305,8 @@ export default function RestrictionForm() {
               : "Log Separation Restriction"}
           </h1>
           <p>
-            Establish a two-way same-cell separation rule. Enforced immediately across cell assignments.
+            Establish a two-way same-cell separation rule. Enforced immediately
+            across cell assignments.
           </p>
         </div>
       </div>
@@ -190,53 +321,31 @@ export default function RestrictionForm() {
         <section className="e-card">
           <h2>1. Restricted Inmate Pair</h2>
           <div className="e-form-grid">
-            <div className="e-field">
-              <label htmlFor="prisonerA">
-                Prisoner A <span className="e-req">*</span>
-              </label>
-              <select
-                id="prisonerA"
-                className="e-select"
-                disabled={isEdit}
-                value={form.prisonerA}
-                onChange={(e) => {
-                  setForm({ ...form, prisonerA: e.target.value });
-                  setError("");
-                }}
-              >
-                <option value="">Select first prisoner...</option>
-                {activePrisoners.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.id} — {p.firstName} {p.lastName} ({p.classification})
-                    {p.currentCell ? ` • Cell ${p.currentCell}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <PrisonerSearchPicker
+              id="prisonerASearch"
+              label="Prisoner A"
+              prisoners={activePrisoners}
+              selectedId={form.prisonerA}
+              disabledId={form.prisonerB}
+              disabled={isEdit}
+              onSelect={(pid) => {
+                setForm((prev) => ({ ...prev, prisonerA: pid }));
+                setError("");
+              }}
+            />
 
-            <div className="e-field">
-              <label htmlFor="prisonerB">
-                Prisoner B <span className="e-req">*</span>
-              </label>
-              <select
-                id="prisonerB"
-                className="e-select"
-                disabled={isEdit}
-                value={form.prisonerB}
-                onChange={(e) => {
-                  setForm({ ...form, prisonerB: e.target.value });
-                  setError("");
-                }}
-              >
-                <option value="">Select second prisoner...</option>
-                {activePrisoners.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.id} — {p.firstName} {p.lastName} ({p.classification})
-                    {p.currentCell ? ` • Cell ${p.currentCell}` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <PrisonerSearchPicker
+              id="prisonerBSearch"
+              label="Prisoner B"
+              prisoners={activePrisoners}
+              selectedId={form.prisonerB}
+              disabledId={form.prisonerA}
+              disabled={isEdit}
+              onSelect={(pid) => {
+                setForm((prev) => ({ ...prev, prisonerB: pid }));
+                setError("");
+              }}
+            />
           </div>
         </section>
 
@@ -333,7 +442,8 @@ export default function RestrictionForm() {
                 </h2>
                 <p className="e-soft" style={{ margin: "4px 0 0" }}>
                   Both <strong>{conflictModal.prisonerAId}</strong> and{" "}
-                  <strong>{conflictModal.prisonerBId}</strong> are currently housed in{" "}
+                  <strong>{conflictModal.prisonerBId}</strong> are currently
+                  housed in{" "}
                   <strong>
                     {conflictModal.cellId} ({conflictModal.cellName})
                   </strong>
@@ -373,7 +483,8 @@ export default function RestrictionForm() {
               <>
                 <div className="e-field" style={{ marginBottom: "18px" }}>
                   <label htmlFor="destCellSelect">
-                    Select Compatible Destination Cell ({moverPrisoner?.classification} Security)
+                    Select Compatible Destination Cell (
+                    {moverPrisoner?.classification} Security)
                   </label>
                   <select
                     id="destCellSelect"
@@ -381,7 +492,9 @@ export default function RestrictionForm() {
                     value={targetCellId}
                     onChange={(e) => setTargetCellId(e.target.value)}
                   >
-                    <option value="">Choose an available compatible cell...</option>
+                    <option value="">
+                      Choose an available compatible cell...
+                    </option>
                     {eligibleCells.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.id} — {c.name} ({c.classification} •{" "}
@@ -413,12 +526,14 @@ export default function RestrictionForm() {
             ) : (
               <>
                 <div className="e-alert-box is-danger">
-                  <strong>No Compatible Available Cell Found:</strong> There are currently no open cells matching{" "}
+                  <strong>No Compatible Available Cell Found:</strong> There are
+                  currently no open cells matching{" "}
                   <strong>{moverPrisoner?.classification} Security</strong> for{" "}
                   <strong>
                     {moverPrisoner?.firstName} {moverPrisoner?.lastName}
                   </strong>
-                  . Create a new compatible cell in Cell Management so they can be separated safely.
+                  . Create a new compatible cell in Cell Management so they can
+                  be separated safely.
                 </div>
 
                 <div className="e-head-actions">

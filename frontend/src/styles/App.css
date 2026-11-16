@@ -39,33 +39,39 @@ select {
   flex-direction: column;
   justify-content: center;
   padding: 48px 44px;
-  background: linear-gradient(160deg, rgba(42, 48, 130, .82), rgba(18, 24, 96, .95)), var(--hero-image) center/cover
+  background:
+    linear-gradient(90deg, rgba(30, 42, 100, .97) 0%, rgba(38, 52, 118, .86) 45%, rgba(70, 86, 150, .42) 100%),
+    var(--hero-image) right center / cover no-repeat,
+    #233056
+}
+
+.brand {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end
 }
 
 .logo {
-  width: 150px;
-  height: 150px;
-  border-radius: 50%;
-  background: #cbd3dd;
-  color: #000;
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 28px;
-  margin: 0 auto 18px
+  display: block;
+  width: min(300px, 70vw);
+  height: auto
 }
 
 .hero h1 {
-  margin: 0;
-  text-align: center;
-  font-size: clamp(32px, 3.6vw, 48px);
-  line-height: 1.05;
-  font-weight: 700
+  margin: -4px 0 0;
+  font-size: clamp(18px, 1.9vw, 26px);
+  font-style: italic;
+  font-weight: 700;
+  line-height: 1.1
 }
 
 .hero h2 {
   margin: 14px 0 0;
   text-align: center;
+  text-wrap: balance;
   font-size: clamp(18px, 1.8vw, 24px);
   font-weight: 600;
   line-height: 1.3
@@ -74,8 +80,8 @@ select {
 .rule {
   width: 110px;
   height: 4px;
-  background: #2d3aa8;
-  margin: 22px 0
+  background: #f57c14;
+  margin: 14px 0 28px
 }
 
 .hero p {
@@ -124,36 +130,79 @@ select {
 }
 
 .tabs {
-  display: flex;
+  --tab-w: 190px;
+  display: grid;
+  grid-template-columns: repeat(2, var(--tab-w));
   width: fit-content;
-  margin: 0 auto 28px;
+  margin: 0 auto 34px;
   background: var(--periwinkle);
   border-radius: 14px;
   padding: 0;
   position: relative
 }
 
+.tab-pill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--tab-w);
+  border-radius: 14px;
+  background: var(--primary);
+  transform: translateX(calc(var(--tab-index, 0) * 100%));
+  transition: transform .38s cubic-bezier(.65, 0, .25, 1)
+}
+
+.tab-underline {
+  position: absolute;
+  left: 0;
+  bottom: -10px;
+  width: var(--tab-w);
+  height: 3px;
+  border-radius: 3px;
+  background: var(--indigo);
+  transform: translateX(calc(var(--tab-index, 0) * 100%));
+  transition: transform .38s cubic-bezier(.65, 0, .25, 1) .06s
+}
+
 .tab {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
   border: 0;
   background: transparent;
-  padding: 14px 34px;
+  padding: 14px 0;
   border-radius: 14px;
   font-size: 18px;
   cursor: pointer;
-  color: var(--text)
+  color: var(--text);
+  transition: color .3s ease
 }
 
 .tab[aria-selected=true] {
-  background: var(--primary);
   color: var(--on-primary)
 }
 
 .tab svg {
   width: 26px;
   height: 26px
+}
+
+.pane {
+  animation: pane-in .4s ease both
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px)
+  }
+
+  to {
+    opacity: 1;
+    transform: none
+  }
 }
 
 h3.title {
@@ -448,9 +497,15 @@ h3.title {
   }
 
   .logo {
-    width: 96px;
-    height: 96px;
-    font-size: 20px
+    width: 180px
+  }
+
+  .brand {
+    margin-bottom: 14px
+  }
+
+  .hero {
+    background-position: right center
   }
 
   .feats,
@@ -469,15 +524,20 @@ h3.title {
     grid-template-columns: minmax(0, 1fr)
   }
 
+  .tabs {
+    --tab-w: 150px
+  }
+
   .tab {
-    padding: 12px 20px;
+    padding: 12px 0;
     font-size: 16px
   }
 }
 
 @media (prefers-reduced-motion:reduce) {
   * {
-    transition: none !important
+    transition: none !important;
+    animation: none !important
   }
 }
 
@@ -541,6 +601,11 @@ h3.title {
 .field.compact .eye svg {
   width: 26px;
   height: 26px;
+}
+
+.signup-form .field:not(.compact) {
+  min-height: 58px;
+  border-radius: 8px;
 }
 
 .signup-form .field.full {

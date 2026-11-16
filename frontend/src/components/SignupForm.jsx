@@ -5,7 +5,8 @@ import FormMessage from "./FormMessage";
 import { validateSignup } from "../utils/validation";
 
 const INITIAL_VALUES = {
-  fullName: "",
+  firstName: "",
+  lastName: "",
   email: "",
   phone: "",
   username: "",
@@ -50,12 +51,19 @@ export default function SignupForm({ onSwitchMode }) {
       <div className="grid">
         <InputField
           icon="user"
-          className="full"
-          name="fullName"
-          placeholder="Full name"
-          value={values.fullName}
+          name="firstName"
+          placeholder="First name"
+          value={values.firstName}
           onChange={handleChange}
-          autoComplete="name"
+          autoComplete="given-name"
+        />
+        <InputField
+          icon="user"
+          name="lastName"
+          placeholder="Last name"
+          value={values.lastName}
+          onChange={handleChange}
+          autoComplete="family-name"
         />
         <InputField
           icon="mail"

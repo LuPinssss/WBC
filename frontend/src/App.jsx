@@ -19,12 +19,13 @@ export default function App() {
 
         <div className="box">
           <AuthTabs mode={mode} onChange={setMode} />
-
-          {mode === "login" ? (
-            <LoginForm onSwitchMode={setMode} />
-          ) : (
-            <SignupForm onSwitchMode={setMode} />
-          )}
+          <div className="pane" key={mode}>
+            {mode === "login" ? (
+              <LoginForm onSwitchMode={setMode} />
+            ) : (
+              <SignupForm onSwitchMode={setMode} />
+            )}
+          </div>
         </div>
       </main>
     </div>

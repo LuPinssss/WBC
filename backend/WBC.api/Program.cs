@@ -1,4 +1,4 @@
-
+using WBC.api.Mapping;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 
@@ -8,6 +8,11 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddControllers();
+
+builder.Services.AddAutoMapper(
+    cfg => { },
+    typeof(PrisonerMappingProfile)
+);
 
 // Database connection
 var connectionString = builder.Configuration

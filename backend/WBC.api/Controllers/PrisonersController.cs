@@ -1,101 +1,114 @@
 
+using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
-using WBC.Api.Models;
+using Microsoft.EntityFrameworkCore;
+using WBC.api.Data;
+using WBC.api.Models.DTOs;
+using WBC.api.Models.Entities;
 
 [ApiController]
 [Route("api/[controller]")]
 public class PrisonersController : ControllerBase
 {
-    private List<Prisoner> prisoners = new List<Prisoner>();
-    private int nextId = 3;
+    private readonly WbcDbContext _context;
+    private readonly IMapper _mapper;
 
-    // Constructor: Initialize temporary sample data
-    public PrisonersController()
+    public PrisonersController(WbcDbContext context, IMapper mapper)
     {
-        prisoners.Add(new Prisoner
-        {
-            PrisonerId = 1,
-            FirstName = "John",
-            LastName = "Doe",
-            Classification = "High"
-        });
-
-        prisoners.Add(new Prisoner
-        {
-            PrisonerId = 2,
-            FirstName = "Mark",
-            LastName = "Smith",
-            Classification = "Low"
-        });
+        _context = context;
+        _mapper = mapper;
     }
 
-    // READ: Get all prisoners
+    // GET: api/prisoners
     [HttpGet]
-    public IActionResult GetPrisoners()
+    public async Task<ActionResult<IEnumerable<PrisonerResponseDto>>> GetPrisoners()
     {
-        return Ok(prisoners);
+        var prisoners = await _context.prisoners
+            .AsNoTracking()
+            .ToListAsync();
+
+        var result = _mapper.Map<List<PrisonerResponseDto>>(prisoners);
+
+        return Ok(result);
     }
 
-    // READ: Get prisoner by ID
+    // GET: api/prisoners/{id}
     [HttpGet("{id}")]
-    public IActionResult GetPrisonerById(int id)
+    public async Task<ActionResult<PrisonerResponseDto>> GetPrisonerById(int id)
     {
-        var prisoner = prisoners.FirstOrDefault(p => p.PrisonerId == id);
+        var prisoner = await _context.prisoners
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.PrisonerID == id);
 
         if (prisoner == null)
         {
             return NotFound("Prisoner not found.");
         }
 
-        return Ok(prisoner);
+        var result = _mapper.Map<PrisonerResponseDto>(prisoner);
+
+        return Ok(result);
     }
 
-    // CREATE: Add a prisoner
+    // POST: api/prisoners
     [HttpPost]
-    public IActionResult CreatePrisoner(Prisoner newPrisoner)
+    public async Task<ActionResult<PrisonerResponseDto>> CreatePrisoner(
+        CreatePrisonerDto newPrisoner)
     {
-        newPrisoner.PrisonerId = nextId++;
+        var prisoner = _mapper.Map<prisoner>(newPrisoner);
 
-        prisoners.Add(newPrisoner);
+        _context.prisoners.Add(prisoner);
+
+        await _context.SaveChangesAsync();
+
+        var result = _mapper.Map<PrisonerResponseDto>(prisoner);
 
         return CreatedAtAction(
             nameof(GetPrisonerById),
-            new { id = newPrisoner.PrisonerId },
-            newPrisoner
+            new { id = prisoner.PrisonerID },
+            result
         );
     }
 
-    // UPDATE: Modify a prisoner
+    // PUT: api/prisoners/{id}
     [HttpPut("{id}")]
-    public IActionResult UpdatePrisoner(int id, Prisoner updatedPrisoner)
+    public async Task<ActionResult<PrisonerResponseDto>> UpdatePrisoner(
+        int id, UpdatePrisonerDto updatedPrisoner)
     {
-        var prisoner = prisoners.FirstOrDefault(p => p.PrisonerId == id);
+        var prisoner = await _context.prisoners
+            .FirstOrDefaultAsync(p => p.PrisonerID == id);
 
         if (prisoner == null)
         {
             return NotFound("Prisoner not found.");
         }
 
-        prisoner.FirstName = updatedPrisoner.FirstName;
-        prisoner.LastName = updatedPrisoner.LastName;
-        prisoner.Classification = updatedPrisoner.Classification;
+        _mapper.Map(updatedPrisoner, prisoner);
 
-        return Ok(prisoner);
+        await _context.SaveChangesAsync();
+
+        var result = _mapper.Map<PrisonerResponseDto>(prisoner);
+
+        return Ok(result);
     }
 
-    // DELETE: Remove a prisoner
+    // DELETE: api/prisoners/{id}
     [HttpDelete("{id}")]
-    public IActionResult DeletePrisoner(int id)
+    public async Task<IActionResult> DeletePrisoner(int id)
     {
-        var prisoner = prisoners.FirstOrDefault(p => p.PrisonerId == id);
+        var prisoner = await _context.prisoners
+            .FirstOrDefaultAsync(p => p.PrisonerID == id);
 
         if (prisoner == null)
         {
             return NotFound("Prisoner not found.");
         }
 
-        prisoners.Remove(prisoner);
+        // Soft delete: preserve historical records
+        prisoner.Status = "Inactive";
 
-        return Ok("Prisoner successfully deleted.");
+        await _context.SaveChangesAsync();
+
+        return Ok("Prisoner successfully deactivated.");
     }
 }

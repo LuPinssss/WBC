@@ -1,0 +1,11 @@
+namespace WBC.api.Models.DTOs;
+
+public class UpdateVisitorDto
+{
+    public string FirstName { get; set; } = string.Empty;
+    public string LastName { get; set; } = string.Empty;
+    public string ContactNumber { get; set; } = string.Empty;
+    public string? RelationshipToPrisoner { get; set; }
+    public string? ValidIDType { get; set; }
+    public string? ValidIDNumber { get; set; }
+}

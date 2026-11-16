@@ -8,6 +8,7 @@ import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
+const EmployeeApp = lazy(() => import("./employee/EmployeeApp.jsx"));
 
 export default function App() {
   const [mode, setMode] = useAuthMode();
@@ -19,6 +20,14 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  if (window.location.pathname.startsWith("/employee")) {
+    return (
+      <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
+        <EmployeeApp theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
 
   if (isAdmin) {
     return (

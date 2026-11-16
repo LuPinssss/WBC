@@ -1,14 +1,28 @@
 
-# .NET generated files
+# .NET
 **/bin/
 **/obj/
-
-# Visual Studio
-.vs/
+**/.vs/
 *.user
 *.suo
 
-# Environment variables
+# Node / React
+**/node_modules/
+**/dist/
+
+# IDE
+.idea/
+
+# Secrets and environment variables
 .env
 .env.*
 !.env.example
+secrets.json
+appsettings.Development.json
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

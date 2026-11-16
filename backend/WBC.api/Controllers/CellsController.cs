@@ -1,0 +1,106 @@
+using AutoMapper;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using WBC.api.Data;
+using WBC.api.Models.DTOs;
+using WBC.api.Models.Entities;
+
+[ApiController]
+[Route("api/[controller]")]
+public class CellsController : ControllerBase
+{
+    private readonly WbcDbContext _context;
+    private readonly IMapper _mapper;
+
+    public CellsController(WbcDbContext context, IMapper mapper)
+    {
+        _context = context;
+        _mapper = mapper;
+    }
+
+    // GET: api/cells
+    [HttpGet]
+    public async Task<ActionResult<IEnumerable<CellResponseDto>>> GetCells()
+    {
+        var cells = await _context.cells
+            .AsNoTracking()
+            .ToListAsync();
+
+        var result = _mapper.Map<List<CellResponseDto>>(cells);
+
+        return Ok(result);
+    }
+
+    // GET: api/cells/{id}
+    [HttpGet("{id}")]
+    public async Task<ActionResult<CellResponseDto>> GetCellById(int id)
+    {
+        var cell = await _context.cells
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.CellID == id);
+
+        if (cell == null)
+            return NotFound("Cell not found.");
+
+        var result = _mapper.Map<CellResponseDto>(cell);
+
+        return Ok(result);
+    }
+
+    // POST: api/cells
+    [HttpPost]
+    public async Task<ActionResult<CellResponseDto>> CreateCell(
+        CreateCellDto newCell)
+    {
+        var cell = _mapper.Map<cell>(newCell);
+
+        _context.cells.Add(cell);
+        await _context.SaveChangesAsync();
+
+        var result = _mapper.Map<CellResponseDto>(cell);
+
+        return CreatedAtAction(
+            nameof(GetCellById),
+            new { id = cell.CellID },
+            result
+        );
+    }
+
+    // PUT: api/cells/{id}
+    [HttpPut("{id}")]
+    public async Task<ActionResult<CellResponseDto>> UpdateCell(
+        int id,
+        UpdateCellDto updatedCell)
+    {
+        var cell = await _context.cells
+            .FirstOrDefaultAsync(c => c.CellID == id);
+
+        if (cell == null)
+            return NotFound("Cell not found.");
+
+        _mapper.Map(updatedCell, cell);
+
+        await _context.SaveChangesAsync();
+
+        var result = _mapper.Map<CellResponseDto>(cell);
+
+        return Ok(result);
+    }
+
+    // DELETE: api/cells/{id}
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> DeleteCell(int id)
+    {
+        var cell = await _context.cells
+            .FirstOrDefaultAsync(c => c.CellID == id);
+
+        if (cell == null)
+            return NotFound("Cell not found.");
+
+        cell.Status = "Inactive";
+
+        await _context.SaveChangesAsync();
+
+        return Ok("Cell successfully deactivated.");
+    }
+}

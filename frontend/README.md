@@ -1,16 +1,30 @@
-# React + Vite
+# W.B.C — Admin Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite frontend for **White Blood Cell (W.B.C) Prison Cell Separation and Visitation Management System**.
 
-Currently, two official plugins are available:
+## Quick start
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```powershell
+cd frontend
+npm.cmd install
+npm.cmd run dev
+npm.cmd run build
+```
 
-## React Compiler
+Run from the repository `frontend/` directory. Node.js is required. `npm.cmd` avoids PowerShell execution-policy errors on Windows.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Design system
 
-## Expanding the ESLint configuration
+Poppins; primary navy `#1A237E`; deep navy `#0D1452`; action blue `#3949AB`; warning yellow `#F9A825`; lavender `#DDD9FF`; porcelain `#F4F6FF`; text `#2E2E2E`; muted text `#757575`. Warning yellow is reserved for caution/pending states, not primary actions.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Important: integration status
+
+**This is not yet a production-connected system.** The current screens use in-memory example data and client-side operations. Refreshing can reset changes. Some operations show explanatory notices instead of saving to a server. A successful Vite build confirms compilation only; it does not establish security, persistent records, or backend functionality. Do not use real prisoner, staff, or visitor information until authentication, authorization, persistence, and auditing are implemented and tested.
+
+## Modules
+
+Dashboard, Prisoners, Cells, Restrictions/Conflicts, Visit Requests, Transfers, Reports/Activity Logs, Users & Roles, Settings.
+
+## For the next developer or AI assistant
+
+Read [INTEGRATION_HANDOFF.md](INTEGRATION_HANDOFF.md) before editing. Implement real backend connections module by module; don't remove sample-data disclaimers until the corresponding API is operational and tested. Preserve the `feature/admin-frontend` branch; never push directly to `main`.

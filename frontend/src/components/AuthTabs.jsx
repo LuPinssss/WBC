@@ -7,7 +7,14 @@ const TABS = [
 
 export default function AuthTabs({ mode, onChange }) {
   return (
-    <div className="tabs" role="tablist">
+    <div
+      className="tabs"
+      role="tablist"
+      data-mode={mode}
+      style={{ "--tab-index": TABS.findIndex((tab) => tab.id === mode) }}
+    >
+      <span className="tab-pill" aria-hidden="true" />
+      <span className="tab-underline" aria-hidden="true" />
       {TABS.map((tab) => (
         <button
           key={tab.id}

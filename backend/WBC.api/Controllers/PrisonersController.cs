@@ -1,52 +1,70 @@
 
 using Microsoft.AspNetCore.Mvc;
-using WBC.Api.Models;
+using Microsoft.EntityFrameworkCore;
+using WBC.api.Data;
+using WBC.api.Models.DTOs;
 
 [ApiController]
 [Route("api/[controller]")]
 public class PrisonersController : ControllerBase
 {
-    private List<Prisoner> prisoners = new List<Prisoner>();
-    private int nextId = 3;
-
-    // Constructor: Initialize temporary sample data
-    public PrisonersController()
+    private readonly WbcDbContext _context;
+    public PrisonersController(WbcDbContext context)
     {
-        prisoners.Add(new Prisoner
-        {
-            PrisonerId = 1,
-            FirstName = "John",
-            LastName = "Doe",
-            Classification = "High"
-        });
-
-        prisoners.Add(new Prisoner
-        {
-            PrisonerId = 2,
-            FirstName = "Mark",
-            LastName = "Smith",
-            Classification = "Low"
-        });
+        _context = context;
     }
 
-    // READ: Get all prisoners
-    [HttpGet]
-    public IActionResult GetPrisoners()
-    {
-        return Ok(prisoners);
-    }
+    // GET: api/prisoners
+[HttpGet]
+public async Task<ActionResult<IEnumerable<PrisonerResponseDto>>> GetPrisoners()
+{
+    var prisoners = await _context.prisoners
+        .AsNoTracking()
+        .Select(p => new PrisonerResponseDto
+        {
+            PrisonerID = p.PrisonerID,
+            FirstName = p.FirstName,
+            LastName = p.LastName,
+            DateOfBirth = p.DateOfBirth,
+            Gender = p.Gender,
+            LegalStatus = p.LegalStatus,
+            PrisonerCategory = p.PrisonerCategory,
+            SecurityClassification = p.SecurityClassification,
+            AdmissionDate = p.AdmissionDate,
+            Status = p.Status
+        })
+        .ToListAsync();
 
-    // READ: Get prisoner by ID
+    return Ok(prisoners);
+}
+
+    // GET: api/prisoners/{id}
     [HttpGet("{id}")]
-    public IActionResult GetPrisonerById(int id)
+    public async Task<ActionResult<PrisonerResponseDto>> GetPrisonerById(int id)
     {
-        var prisoner = prisoners.FirstOrDefault(p => p.PrisonerId == id);
-
+        var prisoner = await _context.prisoners
+            .AsNoTracking()
+            .Where(p => p.PrisonerID == id)
+            .Select(p => new PrisonerResponseDto
+            {
+                PrisonerID = p.PrisonerID,
+                FirstName = p.FirstName,
+                LastName = p.LastName,
+                DateOfBirth = p.DateOfBirth,
+                Gender = p.Gender,
+                LegalStatus = p.LegalStatus,
+                PrisonerCategory = p.PrisonerCategory,
+                SecurityClassification = p.SecurityClassification,
+                AdmissionDate = p.AdmissionDate,
+                Status = p.Status
+            })
+            .FirstOrDefaultAsync();
+    
         if (prisoner == null)
         {
             return NotFound("Prisoner not found.");
         }
-
+    
         return Ok(prisoner);
     }
 

@@ -33,7 +33,7 @@ select {
 .hero {
   position: relative;
   color: #fff;
-  border-radius: 0 48px 48px 0;
+  border-radius: 0 24px 24px 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;

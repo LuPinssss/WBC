@@ -1,11 +1,10 @@
-
 using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
-using Microsoft.AspNetCore.Authorization;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -23,18 +22,69 @@ public class PrisonerSentencesController : ControllerBase
         _mapper = mapper;
     }
 
+    // Shared sentence validation
+    private string? ValidateSentence(
+        string? caseNumber,
+        string? sentenceNature,
+        int years,
+        int months,
+        int days,
+        DateOnly sentencingDate,
+        DateOnly? sentenceStartDate)
+    {
+        if (string.IsNullOrWhiteSpace(caseNumber))
+            return "Case number is required.";
+
+        if (string.IsNullOrWhiteSpace(sentenceNature))
+            return "Sentence nature is required.";
+
+        if (years < 0 || months < 0 || days < 0)
+            return "Sentence duration cannot contain negative values.";
+
+        if (months > 11 || days > 30)
+            return "Months must be between 0 and 11, and days between 0 and 30.";
+
+        if (sentenceNature.Equals(
+            "Fixed Term",
+            StringComparison.OrdinalIgnoreCase) &&
+            years == 0 && months == 0 && days == 0)
+        {
+            return "A fixed-term sentence must have a duration.";
+        }
+
+        var today = DateOnly.FromDateTime(
+            DateTimeOffset.UtcNow
+                .ToOffset(TimeSpan.FromHours(8))
+                .DateTime);
+
+        if (sentencingDate > today)
+            return "Sentencing date cannot be in the future.";
+
+        if (sentenceStartDate.HasValue)
+        {
+            if (sentenceStartDate.Value > today)
+                return "Sentence start date cannot be in the future.";
+
+            if (sentenceStartDate.Value < sentencingDate)
+                return "Sentence start date cannot be earlier than sentencing date.";
+        }
+
+        return null;
+    }
+
     // GET: api/PrisonerSentences
     [HttpGet]
     public async Task<ActionResult<IEnumerable<PrisonerSentenceResponseDto>>>
         GetAllSentences()
     {
         var sentences = await _context.prisonersentences
+            .AsNoTracking()
             .OrderByDescending(s => s.CreatedAt)
             .ToListAsync();
 
         return Ok(
-            _mapper.Map<IEnumerable<PrisonerSentenceResponseDto>>(sentences)
-        );
+            _mapper.Map<IEnumerable<PrisonerSentenceResponseDto>>(
+                sentences));
     }
 
     // GET: api/PrisonerSentences/5
@@ -43,17 +93,17 @@ public class PrisonerSentencesController : ControllerBase
         GetSentenceById(int id)
     {
         var sentence = await _context.prisonersentences
+            .AsNoTracking()
             .FirstOrDefaultAsync(s => s.SentenceID == id);
 
         if (sentence == null)
-        {
             return NotFound(new
             {
                 message = "Sentence record not found."
             });
-        }
 
-        return Ok(_mapper.Map<PrisonerSentenceResponseDto>(sentence));
+        return Ok(
+            _mapper.Map<PrisonerSentenceResponseDto>(sentence));
     }
 
     // GET: api/PrisonerSentences/prisoner/5
@@ -65,21 +115,20 @@ public class PrisonerSentencesController : ControllerBase
             .AnyAsync(p => p.PrisonerID == prisonerId);
 
         if (!prisonerExists)
-        {
             return NotFound(new
             {
                 message = "Prisoner not found."
             });
-        }
 
         var sentences = await _context.prisonersentences
+            .AsNoTracking()
             .Where(s => s.PrisonerID == prisonerId)
             .OrderByDescending(s => s.SentencingDate)
             .ToListAsync();
 
         return Ok(
-            _mapper.Map<IEnumerable<PrisonerSentenceResponseDto>>(sentences)
-        );
+            _mapper.Map<IEnumerable<PrisonerSentenceResponseDto>>(
+                sentences));
     }
 
     // POST: api/PrisonerSentences
@@ -87,93 +136,55 @@ public class PrisonerSentencesController : ControllerBase
     public async Task<ActionResult<PrisonerSentenceResponseDto>>
         CreateSentence(CreatePrisonerSentenceDto dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.CaseNumber))
-        {
-            return BadRequest(new
-            {
-                message = "Case number is required."
-            });
-        }
+        var validationError = ValidateSentence(
+            dto.CaseNumber,
+            dto.SentenceNature,
+            dto.SentenceYears,
+            dto.SentenceMonths,
+            dto.SentenceDays,
+            dto.SentencingDate,
+            dto.SentenceStartDate);
 
-        if (string.IsNullOrWhiteSpace(dto.SentenceNature))
-        {
-            return BadRequest(new
-            {
-                message = "Sentence nature is required."
-            });
-        }
-
-        if (dto.SentenceYears < 0 ||
-            dto.SentenceMonths < 0 ||
-            dto.SentenceDays < 0)
-        {
-            return BadRequest(new
-            {
-                message = "Sentence duration cannot contain negative values."
-            });
-        }
-
-        if (dto.SentenceMonths > 11 || dto.SentenceDays > 30)
-        {
-            return BadRequest(new
-            {
-                message = "Months must be between 0 and 11, and days between 0 and 30."
-            });
-        }
-
-        if (dto.SentenceNature == "Fixed Term" &&
-            dto.SentenceYears == 0 &&
-            dto.SentenceMonths == 0 &&
-            dto.SentenceDays == 0)
-        {
-            return BadRequest(new
-            {
-                message = "A fixed-term sentence must have a duration."
-            });
-        }
-
-        if (dto.SentencingDate > DateOnly.FromDateTime(DateTime.UtcNow))
-        {
-            return BadRequest(new
-            {
-                message = "Sentencing date cannot be in the future."
-            });
-        }
-
-        if (dto.SentenceStartDate.HasValue &&
-            dto.SentenceStartDate.Value > DateOnly.FromDateTime(DateTime.UtcNow))
-        {
-            return BadRequest(new
-            {
-                message = "Sentence start date cannot be in the future."
-            });
-        }
+        if (validationError != null)
+            return BadRequest(new { message = validationError });
 
         var prisonerExists = await _context.prisoners
             .AnyAsync(p => p.PrisonerID == dto.PrisonerID);
 
         if (!prisonerExists)
-        {
             return NotFound(new
             {
                 message = "Prisoner not found."
             });
-        }
+
+        var normalizedCaseNumber = dto.CaseNumber.Trim();
+
+        var caseExists = await _context.prisonersentences
+            .AnyAsync(s =>
+                s.CaseNumber == normalizedCaseNumber);
+
+        if (caseExists)
+            return Conflict(new
+            {
+                message = "A sentence record with this case number already exists."
+            });
 
         var sentence = _mapper.Map<prisonersentence>(dto);
 
+        sentence.CaseNumber = normalizedCaseNumber;
         sentence.CreatedAt = DateTime.UtcNow;
 
         _context.prisonersentences.Add(sentence);
+
         await _context.SaveChangesAsync();
 
-        var response = _mapper.Map<PrisonerSentenceResponseDto>(sentence);
+        var response = _mapper.Map<PrisonerSentenceResponseDto>(
+            sentence);
 
         return CreatedAtAction(
             nameof(GetSentenceById),
             new { id = sentence.SentenceID },
-            response
-        );
+            response);
     }
 
     // PUT: api/PrisonerSentences/5
@@ -186,79 +197,49 @@ public class PrisonerSentencesController : ControllerBase
             .FirstOrDefaultAsync(s => s.SentenceID == id);
 
         if (sentence == null)
-        {
             return NotFound(new
             {
                 message = "Sentence record not found."
             });
-        }
 
-        if (string.IsNullOrWhiteSpace(dto.CaseNumber))
-        {
-            return BadRequest(new
+        var validationError = ValidateSentence(
+            dto.CaseNumber,
+            dto.SentenceNature,
+            dto.SentenceYears,
+            dto.SentenceMonths,
+            dto.SentenceDays,
+            dto.SentencingDate,
+            dto.SentenceStartDate);
+
+        if (validationError != null)
+            return BadRequest(new { message = validationError });
+
+        var normalizedCaseNumber = dto.CaseNumber.Trim();
+
+        var duplicateCase = await _context.prisonersentences
+            .AnyAsync(s =>
+                s.CaseNumber == normalizedCaseNumber &&
+                s.SentenceID != id);
+
+        if (duplicateCase)
+            return Conflict(new
             {
-                message = "Case number is required."
+                message = "Another sentence record already uses this case number."
             });
-        }
 
-        if (string.IsNullOrWhiteSpace(dto.SentenceNature))
-        {
-            return BadRequest(new
-            {
-                message = "Sentence nature is required."
-            });
-        }
-
-        if (dto.SentenceYears < 0 ||
-            dto.SentenceMonths < 0 ||
-            dto.SentenceDays < 0)
-        {
-            return BadRequest(new
-            {
-                message = "Sentence duration cannot contain negative values."
-            });
-        }
-
-        if (dto.SentenceMonths > 11 || dto.SentenceDays > 30)
-        {
-            return BadRequest(new
-            {
-                message = "Months must be between 0 and 11, and days between 0 and 30."
-            });
-        }
-
-        if (dto.SentenceNature == "Fixed Term" &&
-            dto.SentenceYears == 0 &&
-            dto.SentenceMonths == 0 &&
-            dto.SentenceDays == 0)
-        {
-            return BadRequest(new
-            {
-                message = "A fixed-term sentence must have a duration."
-            });
-        }
-
-        if (dto.SentencingDate > DateOnly.FromDateTime(DateTime.UtcNow))
-        {
-            return BadRequest(new
-            {
-                message = "Sentencing date cannot be in the future."
-            });
-        }
-
-        if (dto.SentenceStartDate.HasValue &&
-            dto.SentenceStartDate.Value > DateOnly.FromDateTime(DateTime.UtcNow))
-        {
-            return BadRequest(new
-            {
-                message = "Sentence start date cannot be in the future."
-            });
-        }
-
-        _mapper.Map(dto, sentence);
+        // Only update permitted fields.
+        // Do not change PrisonerID or CreatedAt.
+        sentence.CaseNumber = normalizedCaseNumber;
+        sentence.SentenceNature = dto.SentenceNature.Trim();
+        sentence.SentenceYears = dto.SentenceYears;
+        sentence.SentenceMonths = dto.SentenceMonths;
+        sentence.SentenceDays = dto.SentenceDays;
+        sentence.SentencingDate = dto.SentencingDate;
+        sentence.SentenceStartDate = dto.SentenceStartDate;
 
         await _context.SaveChangesAsync();
 
-        return Ok(_mapper.Map<PrisonerSentenceResponseDto>(sentence));
+        return Ok(
+            _mapper.Map<PrisonerSentenceResponseDto>(sentence));
     }
 }

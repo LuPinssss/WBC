@@ -26,7 +26,8 @@ public class VisitAppointmentsController : ControllerBase
 
     private int? GetCurrentUserID()
     {
-        var userID = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var userID = User.FindFirstValue(
+            ClaimTypes.NameIdentifier);
 
         return int.TryParse(userID, out var id) ? id : null;
     }
@@ -56,6 +57,86 @@ public class VisitAppointmentsController : ControllerBase
                     v.UserID == userID));
     }
 
+    // Philippine local time (UTC+8)
+    private DateTime GetPhilippineTime()
+    {
+        return DateTimeOffset.UtcNow
+            .ToOffset(TimeSpan.FromHours(8))
+            .DateTime;
+    }
+
+    // Validate appointment date and time
+    private bool ValidateAppointmentTime(
+        DateOnly appointmentDate,
+        TimeOnly startTime,
+        TimeOnly endTime,
+        out string errorMessage)
+    {
+        errorMessage = string.Empty;
+
+        if (endTime <= startTime)
+        {
+            errorMessage =
+                "End time must be later than start time.";
+
+            return false;
+        }
+
+        var now = GetPhilippineTime();
+
+        var today = DateOnly.FromDateTime(now);
+        var currentTime = TimeOnly.FromDateTime(now);
+
+        if (appointmentDate < today)
+        {
+            errorMessage =
+                "Appointment date cannot be in the past.";
+
+            return false;
+        }
+
+        if (appointmentDate == today &&
+            startTime <= currentTime)
+        {
+            errorMessage =
+                "Appointment start time must be in the future.";
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // Check overlapping appointments for the same prisoner or visitor
+    private async Task<bool> HasScheduleConflict(
+        int prisonerID,
+        int visitorID,
+        DateOnly appointmentDate,
+        TimeOnly startTime,
+        TimeOnly endTime,
+        int? excludeAppointmentID = null)
+    {
+        var query = _context.visitappointments
+            .Where(a =>
+                a.AppointmentDate == appointmentDate &&
+                a.Status != "Cancelled" &&
+                a.Status != "Rejected" &&
+                (
+                    a.PrisonerID == prisonerID ||
+                    a.VisitorID == visitorID
+                ) &&
+                a.StartTime < endTime &&
+                a.EndTime > startTime);
+
+        if (excludeAppointmentID.HasValue)
+        {
+            query = query.Where(a =>
+                a.AppointmentID != excludeAppointmentID.Value);
+        }
+
+        return await query.AnyAsync();
+    }
+
     // GET: api/VisitAppointments
     // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
@@ -64,6 +145,7 @@ public class VisitAppointmentsController : ControllerBase
         GetAppointments()
     {
         var appointments = await _context.visitappointments
+            .AsNoTracking()
             .ToListAsync();
 
         return Ok(
@@ -71,25 +153,41 @@ public class VisitAppointmentsController : ControllerBase
                 appointments));
     }
 
-    // GET: api/VisitAppointments/5
-    // Staff can view any appointment; Visitors can view their own.
+    // GET: api/VisitAppointments/{id}
+    // Staff can view any appointment.
+    // Visitors can view their own appointments.
     [Authorize]
     [HttpGet("{id}")]
     public async Task<ActionResult<VisitAppointmentResponseDto>>
         GetAppointment(int id)
     {
         var appointment = await _context.visitappointments
-            .FindAsync(id);
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (!IsStaff())
         {
             var userID = GetCurrentUserID();
 
             if (userID == null ||
+                !User.IsInRole("Visitor") ||
                 !await OwnsAppointment(id, userID.Value))
+            {
+                return Forbid();
+            }
+
+            var accountIsActive = await _context.users
+                .AnyAsync(u =>
+                    u.UserID == userID.Value &&
+                    u.IsActive == true);
+
+            if (!accountIsActive)
                 return Forbid();
         }
 
@@ -109,53 +207,79 @@ public class VisitAppointmentsController : ControllerBase
         if (userID == null)
             return Unauthorized();
 
-        var visitor = await _context.visitors
-            .FirstOrDefaultAsync(v =>
-                v.UserID == userID.Value &&
-                v.VerificationStatus == "Verified");
+        // Validate appointment date and time
+        if (!ValidateAppointmentTime(
+            createDto.AppointmentDate,
+            createDto.StartTime,
+            createDto.EndTime,
+            out var timeError))
+        {
+            return BadRequest(new { message = timeError });
+        }
 
-        if (visitor == null)
-            return BadRequest(new
-            {
-                message = "A verified visitor profile is required."
-            });
+        // Begin transaction
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        var accountIsActive = await _context.users
-            .AnyAsync(u => u.UserID == userID.Value &&
-                           u.IsActive == true);
+        // Lock prisoner row to serialize bookings for this prisoner
+        var prisoner = await _context.prisoners
+            .FromSqlInterpolated(
+                $"SELECT * FROM prisoners WHERE PrisonerID = {createDto.PrisonerID} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
-        if (!accountIsActive)
-            return Forbid();
-
-        if (createDto.EndTime <= createDto.StartTime)
-            return BadRequest(new
-            {
-                message = "End time must be later than start time."
-            });
-
-        if (createDto.AppointmentDate <
-            DateOnly.FromDateTime(DateTime.Today))
-            return BadRequest(new
-            {
-                message = "Appointment date cannot be in the past."
-            });
-
-        var prisonerExists = await _context.prisoners
-            .AnyAsync(p =>
-                p.PrisonerID == createDto.PrisonerID &&
-                p.Status == "Active");
-
-        if (!prisonerExists)
+        if (prisoner == null || prisoner.Status != "Active")
+        {
             return BadRequest(new
             {
                 message = "Prisoner does not exist or is inactive."
             });
+        }
 
-        // Create manually. Never trust the VisitorID from the request.
+        // Lock visitor row to serialize bookings by this visitor
+        var visitor = await _context.visitors
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitors WHERE UserID = {userID.Value} FOR UPDATE")
+            .FirstOrDefaultAsync();
+
+        if (visitor == null ||
+            visitor.VerificationStatus != "Verified")
+        {
+            return BadRequest(new
+            {
+                message = "A verified visitor profile is required."
+            });
+        }
+
+        var accountIsActive = await _context.users
+            .AnyAsync(u =>
+                u.UserID == userID.Value &&
+                u.IsActive == true);
+
+        if (!accountIsActive)
+            return Forbid();
+
+        // Check schedule conflicts while both rows are locked
+        var hasConflict = await HasScheduleConflict(
+            prisoner.PrisonerID,
+            visitor.VisitorID,
+            createDto.AppointmentDate,
+            createDto.StartTime,
+            createDto.EndTime);
+
+        if (hasConflict)
+        {
+            return Conflict(new
+            {
+                message =
+                    "The visitor or prisoner already has an overlapping appointment."
+            });
+        }
+
+        // Create appointment using authenticated visitor identity
         var appointment = new visitappointment
         {
             VisitorID = visitor.VisitorID,
-            PrisonerID = createDto.PrisonerID,
+            PrisonerID = prisoner.PrisonerID,
             AppointmentDate = createDto.AppointmentDate,
             StartTime = createDto.StartTime,
             EndTime = createDto.EndTime,
@@ -165,7 +289,10 @@ public class VisitAppointmentsController : ControllerBase
         };
 
         _context.visitappointments.Add(appointment);
+
         await _context.SaveChangesAsync();
+
+        await transaction.CommitAsync();
 
         var response =
             _mapper.Map<VisitAppointmentResponseDto>(appointment);
@@ -176,7 +303,7 @@ public class VisitAppointmentsController : ControllerBase
             response);
     }
 
-    // PUT: api/VisitAppointments/5
+    // PUT: api/VisitAppointments/{id}
     // Managers can update any pending appointment.
     // Visitors can update only their own pending appointment.
     [Authorize]
@@ -185,42 +312,100 @@ public class VisitAppointmentsController : ControllerBase
         int id,
         UpdateVisitAppointmentDto updateDto)
     {
+        var userID = GetCurrentUserID();
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
         var appointment = await _context.visitappointments
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (!IsManager())
         {
-            var userID = GetCurrentUserID();
-
             if (userID == null ||
+                !User.IsInRole("Visitor") ||
                 !await OwnsAppointment(id, userID.Value))
+            {
                 return Forbid();
+            }
 
-            if (!User.IsInRole("Visitor"))
+            var accountIsActive = await _context.users
+                .AnyAsync(u =>
+                    u.UserID == userID.Value &&
+                    u.IsActive == true);
+
+            if (!accountIsActive)
                 return Forbid();
         }
 
         if (appointment.Status != "Pending")
+        {
             return BadRequest(new
             {
-                message = "Only pending appointments can be updated."
+                message =
+                    "Only pending appointments can be updated."
             });
+        }
 
-        if (updateDto.EndTime <= updateDto.StartTime)
-            return BadRequest(new
-            {
-                message = "End time must be later than start time."
-            });
+        if (!ValidateAppointmentTime(
+            updateDto.AppointmentDate,
+            updateDto.StartTime,
+            updateDto.EndTime,
+            out var timeError))
+        {
+            return BadRequest(new { message = timeError });
+        }
 
-        if (updateDto.AppointmentDate <
-            DateOnly.FromDateTime(DateTime.Today))
+        // Lock the relevant records before checking conflicts
+        var prisoner = await _context.prisoners
+            .FromSqlInterpolated(
+                $"SELECT * FROM prisoners WHERE PrisonerID = {appointment.PrisonerID} FOR UPDATE")
+            .FirstOrDefaultAsync();
+
+        if (prisoner == null || prisoner.Status != "Active")
+        {
             return BadRequest(new
             {
-                message = "Appointment date cannot be in the past."
+                message = "The assigned prisoner is inactive or unavailable."
             });
+        }
+
+        var visitor = await _context.visitors
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitors WHERE VisitorID = {appointment.VisitorID} FOR UPDATE")
+            .FirstOrDefaultAsync();
+
+        if (visitor == null ||
+            visitor.VerificationStatus != "Verified")
+        {
+            return BadRequest(new
+            {
+                message = "The visitor profile is not verified."
+            });
+        }
+
+        var hasConflict = await HasScheduleConflict(
+            appointment.PrisonerID,
+            appointment.VisitorID,
+            updateDto.AppointmentDate,
+            updateDto.StartTime,
+            updateDto.EndTime,
+            appointment.AppointmentID);
+
+        if (hasConflict)
+        {
+            return Conflict(new
+            {
+                message =
+                    "The visitor or prisoner already has an overlapping appointment."
+            });
+        }
 
         appointment.AppointmentDate = updateDto.AppointmentDate;
         appointment.StartTime = updateDto.StartTime;
@@ -229,13 +414,15 @@ public class VisitAppointmentsController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        await transaction.CommitAsync();
+
         return Ok(new
         {
             message = "Appointment successfully updated."
         });
     }
 
-    // DELETE: api/VisitAppointments/5
+    // DELETE: api/VisitAppointments/{id}
     // Staff can cancel any eligible appointment.
     // Visitors can cancel only their own eligible appointment.
     [Authorize]
@@ -246,7 +433,10 @@ public class VisitAppointmentsController : ControllerBase
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (!IsStaff())
         {
@@ -255,6 +445,16 @@ public class VisitAppointmentsController : ControllerBase
             if (userID == null ||
                 !User.IsInRole("Visitor") ||
                 !await OwnsAppointment(id, userID.Value))
+            {
+                return Forbid();
+            }
+
+            var accountIsActive = await _context.users
+                .AnyAsync(u =>
+                    u.UserID == userID.Value &&
+                    u.IsActive == true);
+
+            if (!accountIsActive)
                 return Forbid();
         }
 
@@ -277,9 +477,9 @@ public class VisitAppointmentsController : ControllerBase
         });
     }
 
-    // PUT: api/VisitAppointments/5/decision?approve=true
-    // Staff only. Approver identity comes from the JWT.
-    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
+    // PUT: api/VisitAppointments/{id}/decision?approve=true
+    // Only Super Admin and Administrator can approve or reject.
+    [Authorize(Roles = "Super Admin,Administrator")]
     [HttpPut("{id}/decision")]
     public async Task<IActionResult> DecideAppointment(
         int id,
@@ -289,13 +489,39 @@ public class VisitAppointmentsController : ControllerBase
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (appointment.Status != "Pending")
+        {
             return BadRequest(new
             {
-                message = "Only pending appointments can be approved or rejected."
+                message =
+                    "Only pending appointments can be approved or rejected."
             });
+        }
+
+        if (approve)
+        {
+            var hasConflict = await HasScheduleConflict(
+                appointment.PrisonerID,
+                appointment.VisitorID,
+                appointment.AppointmentDate,
+                appointment.StartTime,
+                appointment.EndTime,
+                appointment.AppointmentID);
+
+            if (hasConflict)
+            {
+                return Conflict(new
+                {
+                    message =
+                        "This appointment conflicts with another scheduled appointment."
+                });
+            }
+        }
 
         var userID = GetCurrentUserID();
 
@@ -316,7 +542,7 @@ public class VisitAppointmentsController : ControllerBase
         });
     }
 
-    // PUT: api/VisitAppointments/5/check-in
+    // PUT: api/VisitAppointments/{id}/check-in
     // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}/check-in")]
@@ -326,19 +552,26 @@ public class VisitAppointmentsController : ControllerBase
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (appointment.Status != "Approved")
+        {
             return BadRequest(new
             {
                 message = "Only approved appointments can check in."
             });
+        }
 
         if (appointment.CheckInTime != null)
+        {
             return BadRequest(new
             {
                 message = "Visitor has already checked in."
             });
+        }
 
         appointment.CheckInTime = DateTime.UtcNow;
         appointment.Status = "CheckedIn";
@@ -351,7 +584,7 @@ public class VisitAppointmentsController : ControllerBase
         });
     }
 
-    // PUT: api/VisitAppointments/5/check-out
+    // PUT: api/VisitAppointments/{id}/check-out
     // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}/check-out")]
@@ -361,13 +594,27 @@ public class VisitAppointmentsController : ControllerBase
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
-            return NotFound(new { message = "Appointment not found." });
+            return NotFound(new
+            {
+                message = "Appointment not found."
+            });
 
         if (appointment.Status != "CheckedIn")
+        {
             return BadRequest(new
             {
-                message = "Visitor must check in before checking out."
+                message =
+                    "Visitor must check in before checking out."
             });
+        }
+
+        if (appointment.CheckOutTime != null)
+        {
+            return Conflict(new
+            {
+                message = "Visitor has already checked out."
+            });
+        }
 
         appointment.CheckOutTime = DateTime.UtcNow;
         appointment.Status = "Completed";

@@ -9,6 +9,4 @@ public class UpdatePrisonerDto
     public string LegalStatus { get; set; } = string.Empty;
     public string? PrisonerCategory { get; set; }
     public string? SecurityClassification { get; set; }
-    public DateOnly AdmissionDate { get; set; }
-    public string Status { get; set; } = "Active";
 }

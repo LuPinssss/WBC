@@ -1,12 +1,13 @@
+using System.Security.Claims;
 using AutoMapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Identity;
+using WBC.api.Services;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -16,11 +17,25 @@ public class UsersController : ControllerBase
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
     private readonly IPasswordHasher<user> _passwordHasher;
-    public UsersController(WbcDbContext context, IMapper mapper,IPasswordHasher<user> passwordHasher)
+    private readonly AuditLogService _auditLogService;
+
+    public UsersController(
+        WbcDbContext context,
+        IMapper mapper,
+        IPasswordHasher<user> passwordHasher,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
         _passwordHasher = passwordHasher;
+        _auditLogService = auditLogService;
+    }
+
+    private int? GetCurrentUserID()
+    {
+        var userID = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        return int.TryParse(userID, out var id) ? id : null;
     }
 
     // GET: api/Users
@@ -28,7 +43,9 @@ public class UsersController : ControllerBase
     public async Task<ActionResult<IEnumerable<UserResponseDto>>> GetUsers()
     {
         var users = await _context.users
+            .AsNoTracking()
             .Include(u => u.Role)
+            .OrderBy(u => u.LastName)
             .ToListAsync();
 
         return Ok(_mapper.Map<IEnumerable<UserResponseDto>>(users));
@@ -39,6 +56,7 @@ public class UsersController : ControllerBase
     public async Task<ActionResult<UserResponseDto>> GetUserById(int id)
     {
         var existingUser = await _context.users
+            .AsNoTracking()
             .Include(u => u.Role)
             .FirstOrDefaultAsync(u => u.UserID == id);
 
@@ -72,8 +90,10 @@ public class UsersController : ControllerBase
             });
         }
 
+        var email = dto.Email.Trim().ToLowerInvariant();
+
         var emailExists = await _context.users
-            .AnyAsync(u => u.Email == dto.Email);
+            .AnyAsync(u => u.Email.ToLower() == email);
 
         if (emailExists)
         {
@@ -87,29 +107,51 @@ public class UsersController : ControllerBase
             .FirstOrDefaultAsync(r => r.RoleID == dto.RoleID);
 
         if (role == null)
-        {
             return BadRequest(new { message = "Invalid RoleID." });
-        }
 
         var newUser = _mapper.Map<user>(dto);
 
+        newUser.FirstName = dto.FirstName.Trim();
+        newUser.LastName = dto.LastName.Trim();
+        newUser.Email = email;
+        newUser.RoleID = role.RoleID;
+        newUser.Role = role;
         newUser.PasswordHash =
             _passwordHasher.HashPassword(newUser, dto.Password);
-
         newUser.IsActive = true;
         newUser.CreatedAt = DateTime.UtcNow;
-        newUser.Role = role;
 
-        _context.users.Add(newUser);
-        await _context.SaveChangesAsync();
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        var response = _mapper.Map<UserResponseDto>(newUser);
+        try
+        {
+            _context.users.Add(newUser);
+            await _context.SaveChangesAsync();
 
-        return CreatedAtAction(
-            nameof(GetUserById),
-            new { id = newUser.UserID },
-            response
-        );
+            await _auditLogService.LogAsync(
+                GetCurrentUserID(),
+                "CREATE",
+                "User",
+                newUser.UserID,
+                $"Created user account: {newUser.Email}"
+            );
+
+            await transaction.CommitAsync();
+
+            var response = _mapper.Map<UserResponseDto>(newUser);
+
+            return CreatedAtAction(
+                nameof(GetUserById),
+                new { id = newUser.UserID },
+                response
+            );
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 
     // PUT: api/Users/5
@@ -135,8 +177,11 @@ public class UsersController : ControllerBase
             });
         }
 
+        var email = dto.Email.Trim().ToLowerInvariant();
+
         var emailExists = await _context.users
-            .AnyAsync(u => u.Email == dto.Email && u.UserID != id);
+            .AnyAsync(u => u.Email.ToLower() == email &&
+                           u.UserID != id);
 
         if (emailExists)
         {
@@ -150,16 +195,51 @@ public class UsersController : ControllerBase
             .FirstOrDefaultAsync(r => r.RoleID == dto.RoleID);
 
         if (role == null)
-        {
             return BadRequest(new { message = "Invalid RoleID." });
+
+        var currentUserID = GetCurrentUserID();
+
+        // Prevent the Super Admin from changing their own role.
+        if (currentUserID == id &&
+            existingUser.RoleID != role.RoleID)
+        {
+            return BadRequest(new
+            {
+                message = "You cannot change your own role."
+            });
         }
 
-        _mapper.Map(dto, existingUser);
-        existingUser.Role = role;
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            // Update only permitted fields.
+            existingUser.FirstName = dto.FirstName.Trim();
+            existingUser.LastName = dto.LastName.Trim();
+            existingUser.Email = email;
+            existingUser.RoleID = role.RoleID;
+            existingUser.Role = role;
 
-        return Ok(_mapper.Map<UserResponseDto>(existingUser));
+            await _context.SaveChangesAsync();
+
+            await _auditLogService.LogAsync(
+                currentUserID,
+                "UPDATE",
+                "User",
+                existingUser.UserID,
+                $"Updated user account: {existingUser.Email}"
+            );
+
+            await transaction.CommitAsync();
+
+            return Ok(_mapper.Map<UserResponseDto>(existingUser));
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 
     // DELETE: api/Users/5
@@ -172,7 +252,7 @@ public class UsersController : ControllerBase
         if (existingUser == null)
             return NotFound(new { message = "User not found." });
 
-        if (existingUser.IsActive == false)
+        if (existingUser.IsActive != true)
         {
             return BadRequest(new
             {
@@ -180,10 +260,44 @@ public class UsersController : ControllerBase
             });
         }
 
-        existingUser.IsActive = false;
+        var currentUserID = GetCurrentUserID();
 
-        await _context.SaveChangesAsync();
+        if (currentUserID == id)
+        {
+            return BadRequest(new
+            {
+                message = "You cannot deactivate your own account."
+            });
+        }
 
-        return Ok(new { message = "User deactivated successfully." });
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
+        try
+        {
+            existingUser.IsActive = false;
+
+            await _context.SaveChangesAsync();
+
+            await _auditLogService.LogAsync(
+                currentUserID,
+                "DEACTIVATE",
+                "User",
+                existingUser.UserID,
+                $"Deactivated user account: {existingUser.Email}"
+            );
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "User deactivated successfully."
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 }

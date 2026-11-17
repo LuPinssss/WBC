@@ -1,10 +1,9 @@
-
 using AutoMapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
-using Microsoft.AspNetCore.Authorization;
 
 namespace WBC.api.Controllers;
 
@@ -24,18 +23,46 @@ public class AuditLogsController : ControllerBase
         _mapper = mapper;
     }
 
-    // GET: api/AuditLogs
+    // GET: api/AuditLogs?page=1&pageSize=20
     [HttpGet]
-    public async Task<IActionResult> GetAll()
+    public async Task<IActionResult> GetAll(
+        int page = 1,
+        int pageSize = 20)
     {
-        var logs = await _context.auditlogs
+        if (page < 1)
+            page = 1;
+
+        // Prevent excessively large requests.
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _context.auditlogs
+            .AsNoTracking()
             .Include(a => a.User)
             .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.AuditLogID);
+
+        var totalRecords = await query.CountAsync();
+
+        var logs = await query
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
 
         var response = _mapper.Map<List<AuditLogResponseDto>>(logs);
 
-        return Ok(response);
+        return Ok(new
+        {
+            data = response,
+            pagination = new
+            {
+                currentPage = page,
+                pageSize,
+                totalRecords,
+                totalPages = (int)Math.Ceiling(
+                    totalRecords / (double)pageSize
+                )
+            }
+        });
     }
 
     // GET: api/AuditLogs/5
@@ -43,6 +70,7 @@ public class AuditLogsController : ControllerBase
     public async Task<IActionResult> GetById(int id)
     {
         var log = await _context.auditlogs
+            .AsNoTracking()
             .Include(a => a.User)
             .FirstOrDefaultAsync(a => a.AuditLogID == id);
 

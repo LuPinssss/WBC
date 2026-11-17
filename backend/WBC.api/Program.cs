@@ -1,6 +1,7 @@
 using WBC.api.Mapping;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
+using WBC.api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -28,6 +29,8 @@ builder.Services.AddDbContext<WbcDbContext>(options =>
     )
 );
 
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<AuditLogService>();
 var app = builder.Build();
 
 // Configure HTTP request pipeline

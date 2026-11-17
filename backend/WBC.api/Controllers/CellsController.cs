@@ -1,9 +1,13 @@
+
 using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
+
+namespace WBC.api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -11,11 +15,16 @@ public class CellsController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly AuditLogService _auditLogService;
 
-    public CellsController(WbcDbContext context, IMapper mapper)
+    public CellsController(
+        WbcDbContext context,
+        IMapper mapper,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
+        _auditLogService = auditLogService;
     }
 
     // GET: api/cells
@@ -57,6 +66,14 @@ public class CellsController : ControllerBase
         _context.cells.Add(cell);
         await _context.SaveChangesAsync();
 
+        await _auditLogService.LogAsync(
+            null,
+            "CREATE",
+            "Cell",
+            cell.CellID,
+            $"Created cell {cell.CellNumber}."
+        );
+
         var result = _mapper.Map<CellResponseDto>(cell);
 
         return CreatedAtAction(
@@ -82,6 +99,14 @@ public class CellsController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        await _auditLogService.LogAsync(
+            null,
+            "UPDATE",
+            "Cell",
+            cell.CellID,
+            $"Updated cell {cell.CellNumber}."
+        );
+
         var result = _mapper.Map<CellResponseDto>(cell);
 
         return Ok(result);
@@ -100,6 +125,14 @@ public class CellsController : ControllerBase
         cell.Status = "Inactive";
 
         await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            null,
+            "DEACTIVATE",
+            "Cell",
+            cell.CellID,
+            $"Deactivated cell {cell.CellNumber}."
+        );
 
         return Ok("Cell successfully deactivated.");
     }

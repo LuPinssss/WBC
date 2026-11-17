@@ -5,6 +5,9 @@ using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
+
+namespace WBC.api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -12,11 +15,16 @@ public class PrisonersController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly AuditLogService _auditLogService;
 
-    public PrisonersController(WbcDbContext context, IMapper mapper)
+    public PrisonersController(
+        WbcDbContext context,
+        IMapper mapper,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
+        _auditLogService = auditLogService;
     }
 
     // GET: api/prisoners
@@ -61,6 +69,14 @@ public class PrisonersController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        await _auditLogService.LogAsync(
+            null,
+            "CREATE",
+            "Prisoner",
+            prisoner.PrisonerID,
+            "Created a new prisoner record."
+        );
+
         var result = _mapper.Map<PrisonerResponseDto>(prisoner);
 
         return CreatedAtAction(
@@ -87,6 +103,14 @@ public class PrisonersController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        await _auditLogService.LogAsync(
+            null,
+            "UPDATE",
+            "Prisoner",
+            prisoner.PrisonerID,
+            "Updated a prisoner record."
+        );
+
         var result = _mapper.Map<PrisonerResponseDto>(prisoner);
 
         return Ok(result);
@@ -108,6 +132,14 @@ public class PrisonersController : ControllerBase
         prisoner.Status = "Inactive";
 
         await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            null,
+            "DEACTIVATE",
+            "Prisoner",
+            prisoner.PrisonerID,
+            "Deactivated a prisoner record."
+        );
 
         return Ok("Prisoner successfully deactivated.");
     }

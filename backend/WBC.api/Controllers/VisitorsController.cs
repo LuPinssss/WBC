@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using AutoMapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
@@ -20,7 +22,23 @@ public class VisitorsController : ControllerBase
         _mapper = mapper;
     }
 
+    private int? GetCurrentUserID()
+    {
+        var userID = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+        return int.TryParse(userID, out var id) ? id : null;
+    }
+
+    private bool IsStaff()
+    {
+        return User.IsInRole("Super Admin") ||
+               User.IsInRole("Administrator") ||
+               User.IsInRole("Personnel");
+    }
+
     // GET: api/Visitors
+    // Staff only
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpGet]
     public async Task<ActionResult<IEnumerable<VisitorResponseDto>>> GetVisitors()
     {
@@ -30,102 +48,118 @@ public class VisitorsController : ControllerBase
     }
 
     // GET: api/Visitors/5
+    // Staff can view any visitor; visitors can view only their own profile.
+    [Authorize]
     [HttpGet("{id}")]
     public async Task<ActionResult<VisitorResponseDto>> GetVisitor(int id)
     {
         var visitor = await _context.visitors.FindAsync(id);
 
         if (visitor == null)
+            return NotFound(new { message = "Visitor not found." });
+
+        if (!IsStaff())
         {
-            return NotFound("Visitor not found.");
+            var currentUserID = GetCurrentUserID();
+
+            if (currentUserID == null ||
+                visitor.UserID != currentUserID.Value)
+                return Forbid();
         }
 
         return Ok(_mapper.Map<VisitorResponseDto>(visitor));
     }
 
-    // POST: api/Visitors
-    [HttpPost]
-    public async Task<ActionResult<VisitorResponseDto>> CreateVisitor(
-        CreateVisitorDto createVisitorDto)
-    {
-        // Check if the user account exists
-        var userExists = await _context.users
-            .AnyAsync(u => u.UserID == createVisitorDto.UserID);
-
-        if (!userExists)
-        {
-            return BadRequest("User account does not exist.");
-        }
-
-        // Prevent multiple visitor profiles for one account
-        var existingVisitor = await _context.visitors
-            .AnyAsync(v => v.UserID == createVisitorDto.UserID);
-
-        if (existingVisitor)
-        {
-            return Conflict("This user already has a visitor profile.");
-        }
-
-        // Convert DTO into database entity
-        var visitor = _mapper.Map<visitor>(createVisitorDto);
-
-        // Set default verification status
-        visitor.VerificationStatus = "Pending";
-
-        _context.visitors.Add(visitor);
-        await _context.SaveChangesAsync();
-
-        // Convert saved entity into response DTO
-        var response = _mapper.Map<VisitorResponseDto>(visitor);
-
-        return CreatedAtAction(
-            nameof(GetVisitor),
-            new { id = visitor.VisitorID },
-            response
-        );
-    }
+    // Visitor profiles are created during AuthController.Register().
+    // No separate public creation endpoint is provided.
 
     // PUT: api/Visitors/5
+    // Super Admin and Administrator can update any profile.
+    // Visitors can update only their own profile.
+    [Authorize]
     [HttpPut("{id}")]
     public async Task<IActionResult> UpdateVisitor(
         int id,
         UpdateVisitorDto updateVisitorDto)
     {
-        var visitor = await _context.visitors.FindAsync(id);
+        var visitor = await _context.visitors
+            .FirstOrDefaultAsync(v => v.VisitorID == id);
 
         if (visitor == null)
+            return NotFound(new { message = "Visitor not found." });
+
+        var isManager =
+            User.IsInRole("Super Admin") ||
+            User.IsInRole("Administrator");
+
+        if (!isManager)
         {
-            return NotFound("Visitor not found.");
+            var currentUserID = GetCurrentUserID();
+
+            if (currentUserID == null ||
+                visitor.UserID != currentUserID.Value)
+                return Forbid();
         }
 
-        _mapper.Map(updateVisitorDto, visitor);
+        if (string.IsNullOrWhiteSpace(updateVisitorDto.FirstName) ||
+            string.IsNullOrWhiteSpace(updateVisitorDto.LastName) ||
+            string.IsNullOrWhiteSpace(updateVisitorDto.ContactNumber))
+        {
+            return BadRequest(new
+            {
+                message = "First name, last name, and contact number are required."
+            });
+        }
+
+        visitor.FirstName = updateVisitorDto.FirstName.Trim();
+        visitor.LastName = updateVisitorDto.LastName.Trim();
+        visitor.ContactNumber = updateVisitorDto.ContactNumber.Trim();
+        visitor.RelationshipToPrisoner =
+            updateVisitorDto.RelationshipToPrisoner;
+        visitor.ValidIDType = updateVisitorDto.ValidIDType;
+        visitor.ValidIDNumber = updateVisitorDto.ValidIDNumber;
 
         await _context.SaveChangesAsync();
 
-        return Ok("Visitor information successfully updated.");
+        return Ok(new
+        {
+            message = "Visitor information successfully updated."
+        });
     }
 
     // DELETE: api/Visitors/5
+    // Super Admin and Administrator only.
+    // Deactivates the associated user account.
+    [Authorize(Roles = "Super Admin,Administrator")]
     [HttpDelete("{id}")]
     public async Task<IActionResult> DeleteVisitor(int id)
     {
-        var visitor = await _context.visitors.FindAsync(id);
-    
+        var visitor = await _context.visitors
+            .Include(v => v.User)
+            .FirstOrDefaultAsync(v => v.VisitorID == id);
+
         if (visitor == null)
-        {
-            return NotFound("Visitor not found.");
-        }
-    
-        if (visitor.VerificationStatus == "Inactive")
-        {
-            return BadRequest("Visitor is already inactive.");
-        }
-    
-        visitor.VerificationStatus = "Inactive";
-    
+            return NotFound(new { message = "Visitor not found." });
+
+        if (visitor.User == null)
+            return BadRequest(new
+            {
+                message = "Visitor has no associated user account."
+            });
+
+        if (visitor.User.IsActive != true)
+            return BadRequest(new
+            {
+                message = "Visitor account is already inactive."
+            });
+
+        visitor.User.IsActive = false;
+
         await _context.SaveChangesAsync();
-    
-        return Ok("Visitor successfully deactivated.");
+
+        return Ok(new
+        {
+            message = "Visitor account successfully deactivated."
+        });
     }
-    
 }

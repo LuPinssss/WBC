@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs.Reports;
+using Microsoft.AspNetCore.Authorization;
 
 namespace WBC.api.Controllers;
 
 [ApiController]
 [Route("api/reports")]
+[Authorize(Roles = "Super Admin,Administrator")]
 public class ReportsController : ControllerBase
 {
     private readonly WbcDbContext _context;

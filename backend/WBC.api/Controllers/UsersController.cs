@@ -5,19 +5,22 @@ using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Roles = "Super Admin")]
 public class UsersController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
-    private readonly PasswordHasher<user> _passwordHasher = new();
-
-    public UsersController(WbcDbContext context, IMapper mapper)
+    private readonly IPasswordHasher<user> _passwordHasher;
+    public UsersController(WbcDbContext context, IMapper mapper,IPasswordHasher<user> passwordHasher)
     {
         _context = context;
         _mapper = mapper;
+        _passwordHasher = passwordHasher;
     }
 
     // GET: api/Users

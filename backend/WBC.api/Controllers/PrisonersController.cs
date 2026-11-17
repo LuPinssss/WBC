@@ -6,11 +6,14 @@ using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
+using Microsoft.AspNetCore.Authorization;
 
 namespace WBC.api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Roles = "Super Admin,Administrator,Personnel")]
+
 public class PrisonersController : ControllerBase
 {
     private readonly WbcDbContext _context;

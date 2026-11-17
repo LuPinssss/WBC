@@ -5,9 +5,11 @@ using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using Microsoft.AspNetCore.Authorization;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Roles = "Super Admin,Administrator,Personnel")]
 public class PrisonerSentencesController : ControllerBase
 {
     private readonly WbcDbContext _context;

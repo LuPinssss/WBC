@@ -9,6 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 using WBC.api.Data;
 using WBC.api.Models.DTOs.Auth;
 using WBC.api.Models.Entities;
+using Microsoft.AspNetCore.Authorization;
 
 namespace WBC.api.Controllers;
 
@@ -31,6 +32,7 @@ public class AuthController : ControllerBase
     }
 
     // REGISTER VISITOR
+    [AllowAnonymous]
     [HttpPost("register")]
     public async Task<IActionResult> Register(RegisterVisitorDto dto)
     {
@@ -142,6 +144,7 @@ public class AuthController : ControllerBase
     }
 
     // LOGIN
+    [AllowAnonymous]
     [HttpPost("login")]
     public async Task<IActionResult> Login(LoginDto dto)
     {

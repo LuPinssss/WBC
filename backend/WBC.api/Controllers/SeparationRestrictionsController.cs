@@ -1,10 +1,12 @@
 using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
+using System.Security.Claims;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
-using Microsoft.AspNetCore.Authorization;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -61,31 +63,56 @@ public class SeparationRestrictionsController : ControllerBase
     public async Task<ActionResult<SeparationRestrictionResponseDto>>
         CreateRestriction(CreateSeparationRestrictionDto newRestriction)
     {
-        // Prevent a prisoner from being restricted from themselves.
-        if (newRestriction.PrisonerID1 == newRestriction.PrisonerID2)
-            return BadRequest("A prisoner cannot be restricted from themselves.");
+        // Get authenticated user ID from JWT
+        var userIDClaim = User.FindFirstValue(
+            ClaimTypes.NameIdentifier);
 
+        if (!int.TryParse(userIDClaim, out var createdByUserID))
+            return Unauthorized("Invalid authenticated user.");
+
+        // Validate authenticated user
+        var creatingUser = await _context.users
+            .FirstOrDefaultAsync(u =>
+                u.UserID == createdByUserID &&
+                u.IsActive == true);
+
+        if (creatingUser == null)
+            return Unauthorized(
+                "Authenticated user is inactive or does not exist.");
+
+        // Validate prisoner IDs
+        if (newRestriction.PrisonerID1 <= 0 ||
+            newRestriction.PrisonerID2 <= 0)
+        {
+            return BadRequest("Valid prisoner IDs are required.");
+        }
+
+        // Prevent self-restriction
+        if (newRestriction.PrisonerID1 ==
+            newRestriction.PrisonerID2)
+        {
+            return BadRequest(
+                "A prisoner cannot be restricted from themselves.");
+        }
+
+        // Validate reason
         if (string.IsNullOrWhiteSpace(newRestriction.Reason))
             return BadRequest("Restriction reason is required.");
 
-        // Validate both prisoners.
-        var prisoner1Exists = await _context.prisoners
-            .AnyAsync(p => p.PrisonerID == newRestriction.PrisonerID1);
+        // Validate both prisoners
+        var prisonerIDs = new[]
+        {
+            newRestriction.PrisonerID1,
+            newRestriction.PrisonerID2
+        };
 
-        var prisoner2Exists = await _context.prisoners
-            .AnyAsync(p => p.PrisonerID == newRestriction.PrisonerID2);
+        var existingPrisonerCount = await _context.prisoners
+            .CountAsync(p => prisonerIDs.Contains(p.PrisonerID));
 
-        if (!prisoner1Exists || !prisoner2Exists)
+        if (existingPrisonerCount != 2)
             return BadRequest("One or both prisoners do not exist.");
 
-        // Validate the user creating the restriction.
-        var userExists = await _context.users
-            .AnyAsync(u => u.UserID == newRestriction.CreatedByUserID);
-
-        if (!userExists)
-            return BadRequest("The specified user does not exist.");
-
-        // Normalize the prisoner IDs.
+        // Normalize prisoner IDs
         var prisonerLow = Math.Min(
             newRestriction.PrisonerID1,
             newRestriction.PrisonerID2);
@@ -94,7 +121,7 @@ public class SeparationRestrictionsController : ControllerBase
             newRestriction.PrisonerID1,
             newRestriction.PrisonerID2);
 
-        // Check whether this pair already exists.
+        // Check whether this prisoner pair already exists
         var existingRestriction = await _context.separationrestrictions
             .FirstOrDefaultAsync(r =>
                 r.PrisonerIDLow == prisonerLow &&
@@ -102,10 +129,12 @@ public class SeparationRestrictionsController : ControllerBase
 
         if (existingRestriction != null)
         {
+            // Prevent duplicate active restrictions
             if (existingRestriction.IsActive == true)
-                return Conflict("An active restriction already exists for this prisoner pair.");
+                return Conflict(
+                    "An active restriction already exists for this prisoner pair.");
 
-            // Reactivate an existing inactive restriction.
+            // Reactivate an existing inactive restriction
             existingRestriction.IsActive = true;
             existingRestriction.Reason = newRestriction.Reason;
 
@@ -118,17 +147,30 @@ public class SeparationRestrictionsController : ControllerBase
             return Ok(reactivatedResult);
         }
 
-        // Create a new restriction.
-        var restriction = _mapper.Map<separationrestriction>(
-            newRestriction);
-
-        restriction.PrisonerID1 = prisonerLow;
-        restriction.PrisonerID2 = prisonerHigh;
-        restriction.IsActive = true;
+        // Create a new restriction
+        var restriction = new separationrestriction
+        {
+            PrisonerID1 = prisonerLow,
+            PrisonerID2 = prisonerHigh,
+            CreatedByUserID = createdByUserID,
+            Reason = newRestriction.Reason,
+            IsActive = true
+        };
 
         _context.separationrestrictions.Add(restriction);
 
-        await _context.SaveChangesAsync();
+        try
+        {
+            await _context.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex)
+            when (ex.InnerException is MySqlException mysqlException &&
+                  mysqlException.Number == 1062)
+        {
+            // Handle simultaneous duplicate creation requests
+            return Conflict(
+                "A restriction already exists for this prisoner pair.");
+        }
 
         var result = _mapper.Map<SeparationRestrictionResponseDto>(
             restriction);
@@ -152,10 +194,15 @@ public class SeparationRestrictionsController : ControllerBase
         if (restriction == null)
             return NotFound("Separation restriction not found.");
 
+        if (restriction.IsActive != true)
+            return Conflict(
+                "Cannot update an inactive restriction.");
+
         if (string.IsNullOrWhiteSpace(updatedRestriction.Reason))
             return BadRequest("Restriction reason is required.");
 
-        _mapper.Map(updatedRestriction, restriction);
+        // Only update the reason
+        restriction.Reason = updatedRestriction.Reason;
 
         await _context.SaveChangesAsync();
 
@@ -175,10 +222,16 @@ public class SeparationRestrictionsController : ControllerBase
         if (restriction == null)
             return NotFound("Separation restriction not found.");
 
+        if (restriction.IsActive != true)
+            return Conflict(
+                "This restriction has already been deactivated.");
+
+        // Soft delete
         restriction.IsActive = false;
 
         await _context.SaveChangesAsync();
 
-        return Ok("Separation restriction successfully deactivated.");
+        return Ok(
+            "Separation restriction successfully deactivated.");
     }
 }

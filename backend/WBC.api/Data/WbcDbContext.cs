@@ -309,7 +309,7 @@ public partial class WbcDbContext : DbContext
             entity.Property(e => e.LastName).HasMaxLength(100);
             entity.Property(e => e.RelationshipToPrisoner).HasMaxLength(50);
             entity.Property(e => e.UserID).HasColumnType("int(11)");
-            entity.Property(e => e.ValidIDNumber).HasMaxLength(100);
+            entity.Property(e => e.ValidIDNumber).HasMaxLength(512);
             entity.Property(e => e.ValidIDType).HasMaxLength(50);
             entity.Property(e => e.VerificationStatus)
                 .HasMaxLength(30)

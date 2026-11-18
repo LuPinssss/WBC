@@ -19,6 +19,10 @@ public partial class user
 
     public bool? IsActive { get; set; }
 
+    public int FailedLoginAttempts { get; set; } = 0;
+
+    public DateTime? LockoutEnd { get; set; }
+
     public DateTime CreatedAt { get; set; }
 
     public virtual role Role { get; set; } = null!;

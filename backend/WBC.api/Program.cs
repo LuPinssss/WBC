@@ -1,3 +1,5 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Text;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -39,6 +41,9 @@ builder.Services.AddDbContext<WbcDbContext>(options =>
 // Audit logging
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<AuditLogService>();
+
+// Encryption service
+builder.Services.AddScoped<IEncryptionService, AesEncryptionService>();
 
 // Password hashing
 builder.Services.AddScoped<IPasswordHasher<user>, PasswordHasher<user>>();
@@ -119,7 +124,29 @@ builder.Services
 
 // Authorization
 builder.Services.AddAuthorization();
+// Login rate limiting
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode =
+        StatusCodes.Status429TooManyRequests;
 
+    options.AddPolicy("LoginPolicy", context =>
+    {
+        var ipAddress = context.Connection.RemoteIpAddress?
+            .ToString() ?? "unknown";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            ipAddress,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }
+        );
+    });
+});
 // Swagger Bearer Authentication
 builder.Services.AddSwaggerGen(options =>
 {
@@ -159,7 +186,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
-
+app.UseRouting();
+app.UseRateLimiter();
 // Authentication must come before Authorization
 app.UseAuthentication();
 app.UseAuthorization();

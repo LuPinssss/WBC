@@ -1,5 +1,7 @@
-
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.RateLimiting;
 using System.Text;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -39,6 +41,9 @@ builder.Services.AddDbContext<WbcDbContext>(options =>
 // Audit logging
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<AuditLogService>();
+
+// Encryption service
+builder.Services.AddScoped<IEncryptionService, AesEncryptionService>();
 
 // Password hashing
 builder.Services.AddScoped<IPasswordHasher<user>, PasswordHasher<user>>();
@@ -82,11 +87,66 @@ builder.Services
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(1)
         };
+
+        // Centralized active-account validation
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var userIDClaim = context.Principal?
+                    .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+                if (!int.TryParse(userIDClaim, out var userID))
+                {
+                    context.Fail("Invalid user identity.");
+                    return;
+                }
+
+                var db = context.HttpContext.RequestServices
+                    .GetRequiredService<WbcDbContext>();
+
+                var accountIsActive = await db.users
+                    .AsNoTracking()
+                    .AnyAsync(u =>
+                        u.UserID == userID &&
+                        u.IsActive == true,
+                        context.HttpContext.RequestAborted);
+
+                if (!accountIsActive)
+                {
+                    context.Fail(
+                        "Your account is inactive or no longer exists."
+                    );
+                }
+            }
+        };
     });
 
 // Authorization
 builder.Services.AddAuthorization();
+// Login rate limiting
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode =
+        StatusCodes.Status429TooManyRequests;
 
+    options.AddPolicy("LoginPolicy", context =>
+    {
+        var ipAddress = context.Connection.RemoteIpAddress?
+            .ToString() ?? "unknown";
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            ipAddress,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }
+        );
+    });
+});
 // Swagger Bearer Authentication
 builder.Services.AddSwaggerGen(options =>
 {
@@ -126,7 +186,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
-
+app.UseRouting();
+app.UseRateLimiter();
 // Authentication must come before Authorization
 app.UseAuthentication();
 app.UseAuthorization();

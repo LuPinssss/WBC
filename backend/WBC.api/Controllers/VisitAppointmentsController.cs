@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using AutoMapper;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -6,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
 
 namespace WBC.api.Controllers;
 
@@ -15,13 +17,16 @@ public class VisitAppointmentsController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly AuditLogService _auditLogService;
 
     public VisitAppointmentsController(
         WbcDbContext context,
-        IMapper mapper)
+        IMapper mapper,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
+        _auditLogService = auditLogService;
     }
 
     private int? GetCurrentUserID()
@@ -57,7 +62,6 @@ public class VisitAppointmentsController : ControllerBase
                     v.UserID == userID));
     }
 
-    // Philippine local time (UTC+8)
     private DateTime GetPhilippineTime()
     {
         return DateTimeOffset.UtcNow
@@ -65,7 +69,6 @@ public class VisitAppointmentsController : ControllerBase
             .DateTime;
     }
 
-    // Validate appointment date and time
     private bool ValidateAppointmentTime(
         DateOnly appointmentDate,
         TimeOnly startTime,
@@ -107,7 +110,6 @@ public class VisitAppointmentsController : ControllerBase
         return true;
     }
 
-    // Check overlapping appointments for the same prisoner or visitor
     private async Task<bool> HasScheduleConflict(
         int prisonerID,
         int visitorID,
@@ -137,8 +139,19 @@ public class VisitAppointmentsController : ControllerBase
         return await query.AnyAsync();
     }
 
+    // Generates the audit log JSON.
+    private string CreateAuditDescription(
+        object? oldValues,
+        object? newValues)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            oldValues,
+            newValues
+        });
+    }
+
     // GET: api/VisitAppointments
-    // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpGet]
     public async Task<ActionResult<IEnumerable<VisitAppointmentResponseDto>>>
@@ -154,8 +167,6 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // GET: api/VisitAppointments/{id}
-    // Staff can view any appointment.
-    // Visitors can view their own appointments.
     [Authorize]
     [HttpGet("{id}")]
     public async Task<ActionResult<VisitAppointmentResponseDto>>
@@ -196,7 +207,6 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // POST: api/VisitAppointments
-    // Visitors can request appointments for their own verified profile.
     [Authorize(Roles = "Visitor")]
     [HttpPost]
     public async Task<ActionResult<VisitAppointmentResponseDto>>
@@ -207,7 +217,6 @@ public class VisitAppointmentsController : ControllerBase
         if (userID == null)
             return Unauthorized();
 
-        // Validate appointment date and time
         if (!ValidateAppointmentTime(
             createDto.AppointmentDate,
             createDto.StartTime,
@@ -217,11 +226,9 @@ public class VisitAppointmentsController : ControllerBase
             return BadRequest(new { message = timeError });
         }
 
-        // Begin transaction
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
 
-        // Lock prisoner row to serialize bookings for this prisoner
         var prisoner = await _context.prisoners
             .FromSqlInterpolated(
                 $"SELECT * FROM prisoners WHERE PrisonerID = {createDto.PrisonerID} FOR UPDATE")
@@ -235,7 +242,6 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
-        // Lock visitor row to serialize bookings by this visitor
         var visitor = await _context.visitors
             .FromSqlInterpolated(
                 $"SELECT * FROM visitors WHERE UserID = {userID.Value} FOR UPDATE")
@@ -258,7 +264,6 @@ public class VisitAppointmentsController : ControllerBase
         if (!accountIsActive)
             return Forbid();
 
-        // Check schedule conflicts while both rows are locked
         var hasConflict = await HasScheduleConflict(
             prisoner.PrisonerID,
             visitor.VisitorID,
@@ -275,7 +280,6 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
-        // Create appointment using authenticated visitor identity
         var appointment = new visitappointment
         {
             VisitorID = visitor.VisitorID,
@@ -292,6 +296,25 @@ public class VisitAppointmentsController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        var newValues = new
+        {
+            appointment.AppointmentID,
+            appointment.VisitorID,
+            appointment.PrisonerID,
+            appointment.AppointmentDate,
+            appointment.StartTime,
+            appointment.EndTime,
+            appointment.Purpose,
+            appointment.Status
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            "CREATE",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(null, newValues));
+
         await transaction.CommitAsync();
 
         var response =
@@ -304,8 +327,6 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // PUT: api/VisitAppointments/{id}
-    // Managers can update any pending appointment.
-    // Visitors can update only their own pending appointment.
     [Authorize]
     [HttpPut("{id}")]
     public async Task<IActionResult> UpdateAppointment(
@@ -318,7 +339,9 @@ public class VisitAppointmentsController : ControllerBase
             await _context.Database.BeginTransactionAsync();
 
         var appointment = await _context.visitappointments
-            .FirstOrDefaultAsync(a => a.AppointmentID == id);
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitappointments WHERE AppointmentID = {id} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
         if (appointment == null)
             return NotFound(new
@@ -362,7 +385,6 @@ public class VisitAppointmentsController : ControllerBase
             return BadRequest(new { message = timeError });
         }
 
-        // Lock the relevant records before checking conflicts
         var prisoner = await _context.prisoners
             .FromSqlInterpolated(
                 $"SELECT * FROM prisoners WHERE PrisonerID = {appointment.PrisonerID} FOR UPDATE")
@@ -407,12 +429,35 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
+        var oldValues = new
+        {
+            appointment.AppointmentDate,
+            appointment.StartTime,
+            appointment.EndTime,
+            appointment.Purpose
+        };
+
         appointment.AppointmentDate = updateDto.AppointmentDate;
         appointment.StartTime = updateDto.StartTime;
         appointment.EndTime = updateDto.EndTime;
         appointment.Purpose = updateDto.Purpose;
 
         await _context.SaveChangesAsync();
+
+        var newValues = new
+        {
+            appointment.AppointmentDate,
+            appointment.StartTime,
+            appointment.EndTime,
+            appointment.Purpose
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            "UPDATE",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(oldValues, newValues));
 
         await transaction.CommitAsync();
 
@@ -423,14 +468,19 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // DELETE: api/VisitAppointments/{id}
-    // Staff can cancel any eligible appointment.
-    // Visitors can cancel only their own eligible appointment.
     [Authorize]
     [HttpDelete("{id}")]
     public async Task<IActionResult> CancelAppointment(int id)
     {
+        var userID = GetCurrentUserID();
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
         var appointment = await _context.visitappointments
-            .FirstOrDefaultAsync(a => a.AppointmentID == id);
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitappointments WHERE AppointmentID = {id} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
         if (appointment == null)
             return NotFound(new
@@ -440,8 +490,6 @@ public class VisitAppointmentsController : ControllerBase
 
         if (!IsStaff())
         {
-            var userID = GetCurrentUserID();
-
             if (userID == null ||
                 !User.IsInRole("Visitor") ||
                 !await OwnsAppointment(id, userID.Value))
@@ -467,9 +515,28 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
+        var oldValues = new
+        {
+            appointment.Status
+        };
+
         appointment.Status = "Cancelled";
 
         await _context.SaveChangesAsync();
+
+        var newValues = new
+        {
+            appointment.Status
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            "CANCEL",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(oldValues, newValues));
+
+        await transaction.CommitAsync();
 
         return Ok(new
         {
@@ -478,15 +545,24 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // PUT: api/VisitAppointments/{id}/decision?approve=true
-    // Only Super Admin and Administrator can approve or reject.
     [Authorize(Roles = "Super Admin,Administrator")]
     [HttpPut("{id}/decision")]
     public async Task<IActionResult> DecideAppointment(
         int id,
         [FromQuery] bool approve)
     {
+        var userID = GetCurrentUserID();
+
+        if (userID == null)
+            return Unauthorized();
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
         var appointment = await _context.visitappointments
-            .FirstOrDefaultAsync(a => a.AppointmentID == id);
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitappointments WHERE AppointmentID = {id} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
         if (appointment == null)
             return NotFound(new
@@ -523,16 +599,34 @@ public class VisitAppointmentsController : ControllerBase
             }
         }
 
-        var userID = GetCurrentUserID();
-
-        if (userID == null)
-            return Unauthorized();
+        var oldValues = new
+        {
+            appointment.Status,
+            appointment.ApprovedByUserID,
+            appointment.ApprovedAt
+        };
 
         appointment.Status = approve ? "Approved" : "Rejected";
         appointment.ApprovedByUserID = userID.Value;
         appointment.ApprovedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
+
+        var newValues = new
+        {
+            appointment.Status,
+            appointment.ApprovedByUserID,
+            appointment.ApprovedAt
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            approve ? "APPROVE" : "REJECT",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(oldValues, newValues));
+
+        await transaction.CommitAsync();
 
         return Ok(new
         {
@@ -543,13 +637,19 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // PUT: api/VisitAppointments/{id}/check-in
-    // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}/check-in")]
     public async Task<IActionResult> CheckInVisitor(int id)
     {
+        var userID = GetCurrentUserID();
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
         var appointment = await _context.visitappointments
-            .FirstOrDefaultAsync(a => a.AppointmentID == id);
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitappointments WHERE AppointmentID = {id} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
         if (appointment == null)
             return NotFound(new
@@ -573,10 +673,31 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
+        var oldValues = new
+        {
+            appointment.Status,
+            appointment.CheckInTime
+        };
+
         appointment.CheckInTime = DateTime.UtcNow;
         appointment.Status = "CheckedIn";
 
         await _context.SaveChangesAsync();
+
+        var newValues = new
+        {
+            appointment.Status,
+            appointment.CheckInTime
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            "CHECK_IN",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(oldValues, newValues));
+
+        await transaction.CommitAsync();
 
         return Ok(new
         {
@@ -585,13 +706,19 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // PUT: api/VisitAppointments/{id}/check-out
-    // Staff only.
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}/check-out")]
     public async Task<IActionResult> CheckOutVisitor(int id)
     {
+        var userID = GetCurrentUserID();
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
         var appointment = await _context.visitappointments
-            .FirstOrDefaultAsync(a => a.AppointmentID == id);
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitappointments WHERE AppointmentID = {id} FOR UPDATE")
+            .FirstOrDefaultAsync();
 
         if (appointment == null)
             return NotFound(new
@@ -616,10 +743,31 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
+        var oldValues = new
+        {
+            appointment.Status,
+            appointment.CheckOutTime
+        };
+
         appointment.CheckOutTime = DateTime.UtcNow;
         appointment.Status = "Completed";
 
         await _context.SaveChangesAsync();
+
+        var newValues = new
+        {
+            appointment.Status,
+            appointment.CheckOutTime
+        };
+
+        await _auditLogService.LogAsync(
+            userID,
+            "CHECK_OUT",
+            "VisitAppointment",
+            appointment.AppointmentID,
+            CreateAuditDescription(oldValues, newValues));
+
+        await transaction.CommitAsync();
 
         return Ok(new
         {

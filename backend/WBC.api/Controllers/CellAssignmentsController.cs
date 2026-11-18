@@ -16,6 +16,17 @@ using WBC.api.Services;
 [Authorize(Roles = "Super Admin,Administrator,Personnel")]
 public class CellAssignmentsController : ControllerBase
 {
+    // LOCK ORDER CONTRACT (shared with SeparationRestrictionsController)
+    //
+    //   1. prisoner row(s)   - several prisoners always in ascending ID order
+    //   2. then exactly one secondary row: cell (create), assignment
+    //      (update/release) or restriction (restriction create)
+    //
+    // Every write path acquires locks in this order, and no path acquires
+    // a prisoner lock while already holding a secondary lock, so the
+    // lock graph cannot contain a cycle. Locking reads must be the first
+    // statements of the transaction so later plain SELECTs read a
+    // snapshot taken after the locks are held.
     private const int MaxRemarksLength = 255;
 
     private static readonly string[] UnassignableCellStatuses =
@@ -64,6 +75,49 @@ public class CellAssignmentsController : ControllerBase
         return string.IsNullOrWhiteSpace(remarks)
             ? null
             : remarks.Trim();
+    }
+
+    // Finds the prisoner that owns an assignment WITHOUT locking anything.
+    // Call it before BeginTransaction so this plain read does not fix the
+    // transaction's snapshot. PrisonerID never changes after an assignment
+    // is created, so reading it unlocked is safe; the locked row is
+    // checked against it afterwards.
+    private async Task<int?> GetAssignmentPrisonerIDAsync(int assignmentID)
+    {
+        return await _context.cellassignments
+            .AsNoTracking()
+            .Where(a => a.AssignmentID == assignmentID)
+            .Select(a => (int?)a.PrisonerID)
+            .FirstOrDefaultAsync();
+    }
+
+    // Lock step 1: the prisoner row.
+    private async Task<prisoner?> LockPrisonerAsync(int prisonerID)
+    {
+        var rows = await _context.prisoners
+            .FromSqlInterpolated(
+                $"SELECT * FROM prisoners WHERE PrisonerID = {prisonerID} FOR UPDATE")
+            .ToListAsync();
+
+        return rows.FirstOrDefault();
+    }
+
+    // Lock step 2: the assignment row. Returns null if the row is gone or
+    // no longer belongs to the prisoner that was locked in step 1.
+    private async Task<cellassignment?> LockAssignmentAsync(
+        int assignmentID,
+        int expectedPrisonerID)
+    {
+        var rows = await _context.cellassignments
+            .FromSqlInterpolated(
+                $"SELECT * FROM cellassignments WHERE AssignmentID = {assignmentID} FOR UPDATE")
+            .ToListAsync();
+
+        var row = rows.FirstOrDefault();
+
+        return row != null && row.PrisonerID == expectedPrisonerID
+            ? row
+            : null;
     }
 
     // Roll back the assignment transaction before recording
@@ -206,6 +260,20 @@ public class CellAssignmentsController : ControllerBase
 
         try
         {
+            // LOCK ORDER (must match SeparationRestrictionsController):
+            // prisoner row first, then the cell row. Locking the prisoner
+            // is what makes assignments and separation restrictions
+            // serialize against each other. These locking reads must be
+            // the first statements in the transaction, so the snapshot
+            // used by later plain SELECTs is taken after the locks are
+            // held and therefore sees everything already committed.
+            var lockedPrisoners = await _context.prisoners
+                .FromSqlInterpolated(
+                    $"SELECT * FROM prisoners WHERE PrisonerID = {newAssignment.PrisonerID} FOR UPDATE")
+                .ToListAsync();
+
+            var prisoner = lockedPrisoners.FirstOrDefault();
+
             // Lock the cell row to coordinate concurrent assignments
             // targeting the same cell.
             var lockedCells = await _context.cells
@@ -242,10 +310,6 @@ public class CellAssignmentsController : ControllerBase
                     message,
                     BadRequest(new { message }));
             }
-
-            var prisoner = await _context.prisoners
-                .FirstOrDefaultAsync(p =>
-                    p.PrisonerID == newAssignment.PrisonerID);
 
             if (prisoner == null)
                 return await DenyAsync(
@@ -448,18 +512,42 @@ public class CellAssignmentsController : ControllerBase
                 message = $"Remarks cannot exceed {MaxRemarksLength} characters."
             });
 
+        // Identify the owning prisoner first (unlocked, outside the
+        // transaction) so the prisoner row can be locked before the
+        // assignment row.
+        var prisonerID = await GetAssignmentPrisonerIDAsync(id);
+
+        if (prisonerID == null)
+            return NotFound(new
+            {
+                message = "Cell assignment not found."
+            });
+
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
 
         try
         {
-            // Lock this assignment to prevent concurrent modifications.
-            var lockedAssignments = await _context.cellassignments
-                .FromSqlInterpolated(
-                    $"SELECT * FROM cellassignments WHERE AssignmentID = {id} FOR UPDATE")
-                .ToListAsync();
+            // Lock 1: prisoner row. Lock 2: assignment row.
+            // Same prisoner-first order as CreateAssignment and
+            // SeparationRestrictionsController.
+            var lockedPrisoner = await LockPrisonerAsync(prisonerID.Value);
 
-            var assignment = lockedAssignments.FirstOrDefault();
+            if (lockedPrisoner == null)
+            {
+                await transaction.RollbackAsync();
+
+                return StatusCode(
+                    StatusCodes.Status500InternalServerError,
+                    new
+                    {
+                        message = "The prisoner record for this assignment could not be found."
+                    });
+            }
+
+            var assignment = await LockAssignmentAsync(
+                id,
+                prisonerID.Value);
 
             if (assignment == null)
                 return NotFound(new
@@ -532,18 +620,44 @@ public class CellAssignmentsController : ControllerBase
                 message = $"Reason cannot exceed {MaxRemarksLength} characters."
             });
 
+        // Identify the owning prisoner first (unlocked, outside the
+        // transaction) so the prisoner row can be locked before the
+        // assignment row.
+        var prisonerID = await GetAssignmentPrisonerIDAsync(id);
+
+        if (prisonerID == null)
+            return NotFound(new
+            {
+                message = "Cell assignment not found."
+            });
+
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
 
         try
         {
-            // Lock this assignment to prevent simultaneous releases.
-            var lockedAssignments = await _context.cellassignments
-                .FromSqlInterpolated(
-                    $"SELECT * FROM cellassignments WHERE AssignmentID = {id} FOR UPDATE")
-                .ToListAsync();
+            // Lock 1: prisoner row. Lock 2: assignment row.
+            // Same prisoner-first order as CreateAssignment and
+            // SeparationRestrictionsController. The prisoner lock also
+            // keeps a release from interleaving with a restriction being
+            // created for the same prisoner.
+            var lockedPrisoner = await LockPrisonerAsync(prisonerID.Value);
 
-            var assignment = lockedAssignments.FirstOrDefault();
+            if (lockedPrisoner == null)
+            {
+                await transaction.RollbackAsync();
+
+                return StatusCode(
+                    StatusCodes.Status500InternalServerError,
+                    new
+                    {
+                        message = "The prisoner record for this assignment could not be found."
+                    });
+            }
+
+            var assignment = await LockAssignmentAsync(
+                id,
+                prisonerID.Value);
 
             if (assignment == null)
                 return NotFound(new

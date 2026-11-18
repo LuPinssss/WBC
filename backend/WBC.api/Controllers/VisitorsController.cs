@@ -112,7 +112,7 @@ public class VisitorsController : ControllerBase
             );
 
             var currentUserID = GetCurrentUserID();
-            
+
             await _auditLogService.LogAsync(
                 currentUserID,
                 "VIEW_VERIFICATION_ID",
@@ -146,6 +146,7 @@ public class VisitorsController : ControllerBase
             });
         }
     }
+
     // Visitor profiles are created during AuthController.Register().
     // No separate public creation endpoint is provided.
 

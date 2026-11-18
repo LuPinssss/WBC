@@ -13,12 +13,20 @@
 # IDE
 .idea/
 
+# Python
+**/venv/
+**/.venv/
+**/__pycache__/
+*.py[cod]
+
 # Secrets and environment variables
 .env
 .env.*
 !.env.example
 secrets.json
 appsettings.Development.json
+**/appsettings.Development.json
+**/appsettings.*.local.json
 
 # Logs
 *.log

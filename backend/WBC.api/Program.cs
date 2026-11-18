@@ -1,5 +1,5 @@
-
 using System.Text;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -81,6 +81,39 @@ builder.Services
 
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(1)
+        };
+
+        // Centralized active-account validation
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var userIDClaim = context.Principal?
+                    .FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+                if (!int.TryParse(userIDClaim, out var userID))
+                {
+                    context.Fail("Invalid user identity.");
+                    return;
+                }
+
+                var db = context.HttpContext.RequestServices
+                    .GetRequiredService<WbcDbContext>();
+
+                var accountIsActive = await db.users
+                    .AsNoTracking()
+                    .AnyAsync(u =>
+                        u.UserID == userID &&
+                        u.IsActive == true,
+                        context.HttpContext.RequestAborted);
+
+                if (!accountIsActive)
+                {
+                    context.Fail(
+                        "Your account is inactive or no longer exists."
+                    );
+                }
+            }
         };
     });
 

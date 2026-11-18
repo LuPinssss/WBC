@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
 
 namespace WBC.api.Controllers;
 
@@ -15,11 +16,16 @@ public class VisitorsController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly IEncryptionService _encryptionService;
 
-    public VisitorsController(WbcDbContext context, IMapper mapper)
+    public VisitorsController(
+        WbcDbContext context,
+        IMapper mapper,
+        IEncryptionService encryptionService)
     {
         _context = context;
         _mapper = mapper;
+        _encryptionService = encryptionService;
     }
 
     private int? GetCurrentUserID()
@@ -84,23 +90,23 @@ public class VisitorsController : ControllerBase
     {
         var visitor = await _context.visitors
             .FirstOrDefaultAsync(v => v.VisitorID == id);
-
+    
         if (visitor == null)
             return NotFound(new { message = "Visitor not found." });
-
+    
         var isManager =
             User.IsInRole("Super Admin") ||
             User.IsInRole("Administrator");
-
+    
         if (!isManager)
         {
             var currentUserID = GetCurrentUserID();
-
+    
             if (currentUserID == null ||
                 visitor.UserID != currentUserID.Value)
                 return Forbid();
         }
-
+    
         if (string.IsNullOrWhiteSpace(updateVisitorDto.FirstName) ||
             string.IsNullOrWhiteSpace(updateVisitorDto.LastName) ||
             string.IsNullOrWhiteSpace(updateVisitorDto.ContactNumber))
@@ -110,17 +116,54 @@ public class VisitorsController : ControllerBase
                 message = "First name, last name, and contact number are required."
             });
         }
-
+    
+        // ID type and ID number must be provided together.
+        bool hasIDType =
+            !string.IsNullOrWhiteSpace(updateVisitorDto.ValidIDType);
+    
+        bool hasIDNumber =
+            !string.IsNullOrWhiteSpace(updateVisitorDto.ValidIDNumber);
+    
+        if (hasIDType != hasIDNumber)
+        {
+            return BadRequest(new
+            {
+                message = "Both ID type and ID number must be provided together."
+            });
+        }
+    
         visitor.FirstName = updateVisitorDto.FirstName.Trim();
         visitor.LastName = updateVisitorDto.LastName.Trim();
         visitor.ContactNumber = updateVisitorDto.ContactNumber.Trim();
+    
         visitor.RelationshipToPrisoner =
-            updateVisitorDto.RelationshipToPrisoner;
-        visitor.ValidIDType = updateVisitorDto.ValidIDType;
-        visitor.ValidIDNumber = updateVisitorDto.ValidIDNumber;
-
+            updateVisitorDto.RelationshipToPrisoner?.Trim();
+    
+        // Only replace ID information when both fields are provided.
+        if (hasIDType && hasIDNumber)
+        {
+            var idType = updateVisitorDto.ValidIDType!.Trim();
+            var idNumber = updateVisitorDto.ValidIDNumber!.Trim();
+    
+            if (idType.Length > 50 || idNumber.Length > 100)
+            {
+                return BadRequest(new
+                {
+                    message = "ID type or ID number exceeds the allowed length."
+                });
+            }
+    
+            visitor.ValidIDType = idType;
+    
+            visitor.ValidIDNumber =
+                _encryptionService.Encrypt(idNumber);
+    
+            // Changed identification requires re-verification.
+            visitor.VerificationStatus = "Pending";
+        }
+    
         await _context.SaveChangesAsync();
-
+    
         return Ok(new
         {
             message = "Visitor information successfully updated."

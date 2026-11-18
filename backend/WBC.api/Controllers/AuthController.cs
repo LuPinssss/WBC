@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
-
+using WBC.api.Services;
 using WBC.api.Data;
 using WBC.api.Models.DTOs.Auth;
 using WBC.api.Models.Entities;
@@ -21,15 +21,18 @@ public class AuthController : ControllerBase
     private readonly WbcDbContext _context;
     private readonly IPasswordHasher<user> _passwordHasher;
     private readonly IConfiguration _configuration;
+    private readonly IEncryptionService _encryptionService;
 
     public AuthController(
         WbcDbContext context,
         IPasswordHasher<user> passwordHasher,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        IEncryptionService encryptionService)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
+        _encryptionService = encryptionService;
     }
 
     // REGISTER VISITOR
@@ -113,13 +116,15 @@ public class AuthController : ControllerBase
                 FirstName = dto.FirstName.Trim(),
                 LastName = dto.LastName.Trim(),
                 ContactNumber = dto.ContactNumber.Trim(),
-                RelationshipToPrisoner = dto.RelationshipToPrisoner,
-                ValidIDType = dto.ValidIDType,
-                ValidIDNumber = dto.ValidIDNumber,
+                RelationshipToPrisoner = dto.RelationshipToPrisoner?.Trim(),
+                ValidIDType = dto.ValidIDType.Trim(),
+                ValidIDNumber = _encryptionService.Encrypt(
+                    dto.ValidIDNumber.Trim()
+                ),
                 VerificationStatus = "Pending",
                 CreatedAt = DateTime.UtcNow
             };
-
+            
             _context.visitors.Add(newVisitor);
             await _context.SaveChangesAsync();
 
@@ -191,7 +196,7 @@ public class AuthController : ControllerBase
                 )
                 .AsNoTracking()
                 .ToListAsync();
-            
+
             var existingUser = lockedUsers.SingleOrDefault();
 
             if (existingUser == null || existingUser.IsActive != true)

@@ -20,6 +20,10 @@
 secrets.json
 appsettings.Development.json
 
+# Local .NET configuration
+**/appsettings.Development.json
+**/appsettings.*.local.json
+
 # Logs
 *.log
 

@@ -1,6 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-
+using MySqlConnector;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -124,7 +124,7 @@ public class AuthController : ControllerBase
                 VerificationStatus = "Pending",
                 CreatedAt = DateTime.UtcNow
             };
-            
+
             _context.visitors.Add(newVisitor);
             await _context.SaveChangesAsync();
 
@@ -140,6 +140,17 @@ public class AuthController : ControllerBase
                 LastName = newUser.LastName,
                 Email = newUser.Email,
                 Role = visitorRole.RoleName
+            });
+        }
+        catch (DbUpdateException ex)
+            when (ex.GetBaseException() is MySqlException mysqlException
+                  && mysqlException.Number == 1062)
+        {
+            await transaction.RollbackAsync();
+        
+            return Conflict(new
+            {
+                message = "Unable to complete registration. Please check your information and try again."
             });
         }
         catch

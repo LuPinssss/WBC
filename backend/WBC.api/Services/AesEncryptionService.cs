@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 
 namespace WBC.api.Services;
 
@@ -8,6 +9,7 @@ public class AesEncryptionService : IEncryptionService
 
     private const int NonceSize = 12;
     private const int TagSize = 16;
+    private const string EncryptionPrefix = "enc:v1:";
 
     public AesEncryptionService(IConfiguration configuration)
     {
@@ -41,10 +43,10 @@ public class AesEncryptionService : IEncryptionService
 
     public string Encrypt(string plainText)
     {
-        ArgumentNullException.ThrowIfNull(plainText);
+        ArgumentException.ThrowIfNullOrWhiteSpace(plainText);
 
         byte[] nonce = RandomNumberGenerator.GetBytes(NonceSize);
-        byte[] plainBytes = System.Text.Encoding.UTF8.GetBytes(plainText);
+        byte[] plainBytes = Encoding.UTF8.GetBytes(plainText);
         byte[] cipherBytes = new byte[plainBytes.Length];
         byte[] tag = new byte[TagSize];
 
@@ -53,27 +55,42 @@ public class AesEncryptionService : IEncryptionService
             aes.Encrypt(nonce, plainBytes, cipherBytes, tag);
         }
 
-        // Combine nonce + authentication tag + ciphertext.
+        // Store nonce + authentication tag + ciphertext.
         byte[] result = new byte[
             NonceSize + TagSize + cipherBytes.Length
         ];
 
         Buffer.BlockCopy(nonce, 0, result, 0, NonceSize);
         Buffer.BlockCopy(tag, 0, result, NonceSize, TagSize);
+
         Buffer.BlockCopy(
-            cipherBytes, 0, result,
-            NonceSize + TagSize, cipherBytes.Length
+            cipherBytes,
+            0,
+            result,
+            NonceSize + TagSize,
+            cipherBytes.Length
         );
 
-        return Convert.ToBase64String(result);
+        return EncryptionPrefix + Convert.ToBase64String(result);
     }
 
     public string Decrypt(string encryptedText)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(encryptedText);
 
+        if (!encryptedText.StartsWith(
+            EncryptionPrefix,
+            StringComparison.Ordinal))
+        {
+            throw new FormatException(
+                "The data does not contain a recognized encryption version."
+            );
+        }
+
+        string encodedData = encryptedText[EncryptionPrefix.Length..];
+
         byte[] encryptedBytes =
-            Convert.FromBase64String(encryptedText);
+            Convert.FromBase64String(encodedData);
 
         if (encryptedBytes.Length < NonceSize + TagSize)
         {
@@ -83,16 +100,27 @@ public class AesEncryptionService : IEncryptionService
         }
 
         byte[] nonce = encryptedBytes[..NonceSize];
-        byte[] tag = encryptedBytes[NonceSize..(NonceSize + TagSize)];
-        byte[] cipherBytes = encryptedBytes[(NonceSize + TagSize)..];
+
+        byte[] tag = encryptedBytes[
+            NonceSize..(NonceSize + TagSize)
+        ];
+
+        byte[] cipherBytes = encryptedBytes[
+            (NonceSize + TagSize)..
+        ];
 
         byte[] plainBytes = new byte[cipherBytes.Length];
 
         using (var aes = new AesGcm(_key, TagSize))
         {
-            aes.Decrypt(nonce, cipherBytes, tag, plainBytes);
+            aes.Decrypt(
+                nonce,
+                cipherBytes,
+                tag,
+                plainBytes
+            );
         }
 
-        return System.Text.Encoding.UTF8.GetString(plainBytes);
+        return Encoding.UTF8.GetString(plainBytes);
     }
 }

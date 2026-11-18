@@ -2,9 +2,12 @@ using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+using System.Text.Json;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -13,16 +16,46 @@ public class PrisonerSentencesController : ControllerBase
 {
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly AuditLogService _auditLogService;
 
     public PrisonerSentencesController(
         WbcDbContext context,
-        IMapper mapper)
+        IMapper mapper,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
+        _auditLogService = auditLogService;
     }
 
-    // Shared sentence validation
+    // Get the authenticated user's ID.
+    private int? GetCurrentUserID()
+    {
+        var userIDClaim = User.FindFirstValue(
+            ClaimTypes.NameIdentifier);
+
+        return int.TryParse(userIDClaim, out var userID)
+            ? userID
+            : null;
+    }
+
+    // Verify that the authenticated user still exists and is active.
+    private async Task<int?> GetActiveUserIDAsync()
+    {
+        var userID = GetCurrentUserID();
+
+        if (!userID.HasValue)
+            return null;
+
+        var isActive = await _context.users
+            .AnyAsync(u =>
+                u.UserID == userID.Value &&
+                u.IsActive == true);
+
+        return isActive ? userID.Value : null;
+    }
+
+    // Shared sentence validation.
     private string? ValidateSentence(
         string? caseNumber,
         string? sentenceNature,
@@ -136,6 +169,14 @@ public class PrisonerSentencesController : ControllerBase
     public async Task<ActionResult<PrisonerSentenceResponseDto>>
         CreateSentence(CreatePrisonerSentenceDto dto)
     {
+        var userID = await GetActiveUserIDAsync();
+
+        if (!userID.HasValue)
+            return Unauthorized(new
+            {
+                message = "Authenticated user is inactive or does not exist."
+            });
+
         var validationError = ValidateSentence(
             dto.CaseNumber,
             dto.SentenceNature,
@@ -148,43 +189,96 @@ public class PrisonerSentencesController : ControllerBase
         if (validationError != null)
             return BadRequest(new { message = validationError });
 
-        var prisonerExists = await _context.prisoners
-            .AnyAsync(p => p.PrisonerID == dto.PrisonerID);
-
-        if (!prisonerExists)
-            return NotFound(new
+        if (dto.PrisonerID <= 0)
+            return BadRequest(new
             {
-                message = "Prisoner not found."
+                message = "A valid prisoner ID is required."
             });
 
         var normalizedCaseNumber = dto.CaseNumber.Trim();
 
-        var caseExists = await _context.prisonersentences
-            .AnyAsync(s =>
-                s.CaseNumber == normalizedCaseNumber);
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        if (caseExists)
-            return Conflict(new
+        try
+        {
+            var prisonerExists = await _context.prisoners
+                .AnyAsync(p => p.PrisonerID == dto.PrisonerID);
+
+            if (!prisonerExists)
             {
-                message = "A sentence record with this case number already exists."
-            });
+                await transaction.RollbackAsync();
 
-        var sentence = _mapper.Map<prisonersentence>(dto);
+                return NotFound(new
+                {
+                    message = "Prisoner not found."
+                });
+            }
 
-        sentence.CaseNumber = normalizedCaseNumber;
-        sentence.CreatedAt = DateTime.UtcNow;
+            var caseExists = await _context.prisonersentences
+                .AnyAsync(s =>
+                    s.CaseNumber == normalizedCaseNumber);
 
-        _context.prisonersentences.Add(sentence);
+            if (caseExists)
+            {
+                await transaction.RollbackAsync();
 
-        await _context.SaveChangesAsync();
+                return Conflict(new
+                {
+                    message = "A sentence record with this case number already exists."
+                });
+            }
 
-        var response = _mapper.Map<PrisonerSentenceResponseDto>(
-            sentence);
+            var sentence = _mapper.Map<prisonersentence>(dto);
 
-        return CreatedAtAction(
-            nameof(GetSentenceById),
-            new { id = sentence.SentenceID },
-            response);
+            sentence.CaseNumber = normalizedCaseNumber;
+            sentence.SentenceNature = dto.SentenceNature.Trim();
+            sentence.CreatedAt = DateTime.UtcNow;
+
+            _context.prisonersentences.Add(sentence);
+
+            await _context.SaveChangesAsync();
+
+            var newValues = new
+            {
+                sentence.SentenceID,
+                sentence.PrisonerID,
+                sentence.CaseNumber,
+                sentence.SentenceNature,
+                sentence.SentenceYears,
+                sentence.SentenceMonths,
+                sentence.SentenceDays,
+                sentence.SentencingDate,
+                sentence.SentenceStartDate,
+                sentence.CreatedAt
+            };
+
+            await _auditLogService.LogAsync(
+                userID.Value,
+                "CREATE",
+                "PrisonerSentence",
+                sentence.SentenceID,
+                JsonSerializer.Serialize(new
+                {
+                    oldValues = (object?)null,
+                    newValues
+                }));
+
+            await transaction.CommitAsync();
+
+            var response = _mapper.Map<PrisonerSentenceResponseDto>(
+                sentence);
+
+            return CreatedAtAction(
+                nameof(GetSentenceById),
+                new { id = sentence.SentenceID },
+                response);
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 
     // PUT: api/PrisonerSentences/5
@@ -193,13 +287,12 @@ public class PrisonerSentencesController : ControllerBase
         int id,
         UpdatePrisonerSentenceDto dto)
     {
-        var sentence = await _context.prisonersentences
-            .FirstOrDefaultAsync(s => s.SentenceID == id);
+        var userID = await GetActiveUserIDAsync();
 
-        if (sentence == null)
-            return NotFound(new
+        if (!userID.HasValue)
+            return Unauthorized(new
             {
-                message = "Sentence record not found."
+                message = "Authenticated user is inactive or does not exist."
             });
 
         var validationError = ValidateSentence(
@@ -216,30 +309,99 @@ public class PrisonerSentencesController : ControllerBase
 
         var normalizedCaseNumber = dto.CaseNumber.Trim();
 
-        var duplicateCase = await _context.prisonersentences
-            .AnyAsync(s =>
-                s.CaseNumber == normalizedCaseNumber &&
-                s.SentenceID != id);
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        if (duplicateCase)
-            return Conflict(new
+        try
+        {
+            // Lock the sentence record before updating it.
+            var sentenceResults = await _context.prisonersentences
+                .FromSqlInterpolated(
+                    $"SELECT * FROM prisonersentences WHERE SentenceID = {id} FOR UPDATE")
+                .ToListAsync();
+
+            var sentence = sentenceResults.FirstOrDefault();
+
+            if (sentence == null)
             {
-                message = "Another sentence record already uses this case number."
-            });
+                await transaction.RollbackAsync();
 
-        // Only update permitted fields.
-        // Do not change PrisonerID or CreatedAt.
-        sentence.CaseNumber = normalizedCaseNumber;
-        sentence.SentenceNature = dto.SentenceNature.Trim();
-        sentence.SentenceYears = dto.SentenceYears;
-        sentence.SentenceMonths = dto.SentenceMonths;
-        sentence.SentenceDays = dto.SentenceDays;
-        sentence.SentencingDate = dto.SentencingDate;
-        sentence.SentenceStartDate = dto.SentenceStartDate;
+                return NotFound(new
+                {
+                    message = "Sentence record not found."
+                });
+            }
 
-        await _context.SaveChangesAsync();
+            var duplicateCase = await _context.prisonersentences
+                .AnyAsync(s =>
+                    s.CaseNumber == normalizedCaseNumber &&
+                    s.SentenceID != id);
 
-        return Ok(
-            _mapper.Map<PrisonerSentenceResponseDto>(sentence));
+            if (duplicateCase)
+            {
+                await transaction.RollbackAsync();
+
+                return Conflict(new
+                {
+                    message = "Another sentence record already uses this case number."
+                });
+            }
+
+            // Capture old values before modifying the entity.
+            var oldValues = new
+            {
+                sentence.CaseNumber,
+                sentence.SentenceNature,
+                sentence.SentenceYears,
+                sentence.SentenceMonths,
+                sentence.SentenceDays,
+                sentence.SentencingDate,
+                sentence.SentenceStartDate
+            };
+
+            // Update permitted fields only.
+            // PrisonerID and CreatedAt remain unchanged.
+            sentence.CaseNumber = normalizedCaseNumber;
+            sentence.SentenceNature = dto.SentenceNature.Trim();
+            sentence.SentenceYears = dto.SentenceYears;
+            sentence.SentenceMonths = dto.SentenceMonths;
+            sentence.SentenceDays = dto.SentenceDays;
+            sentence.SentencingDate = dto.SentencingDate;
+            sentence.SentenceStartDate = dto.SentenceStartDate;
+
+            var newValues = new
+            {
+                sentence.CaseNumber,
+                sentence.SentenceNature,
+                sentence.SentenceYears,
+                sentence.SentenceMonths,
+                sentence.SentenceDays,
+                sentence.SentencingDate,
+                sentence.SentenceStartDate
+            };
+
+            await _context.SaveChangesAsync();
+
+            await _auditLogService.LogAsync(
+                userID.Value,
+                "UPDATE",
+                "PrisonerSentence",
+                sentence.SentenceID,
+                JsonSerializer.Serialize(new
+                {
+                    oldValues,
+                    newValues
+                }));
+
+            await transaction.CommitAsync();
+
+            return Ok(
+                _mapper.Map<PrisonerSentenceResponseDto>(sentence));
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 }

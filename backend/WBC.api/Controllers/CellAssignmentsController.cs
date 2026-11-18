@@ -1,44 +1,151 @@
-
 using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using MySqlConnector;
 using System.Security.Claims;
+using System.Text.Json;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
+using WBC.api.Services;
 
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Roles = "Super Admin,Administrator,Personnel")]
-
 public class CellAssignmentsController : ControllerBase
 {
+    private const int MaxRemarksLength = 255;
+
+    private static readonly string[] UnassignableCellStatuses =
+        { "Inactive", "Maintenance" };
+
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
+    private readonly AuditLogService _auditLogService;
 
     public CellAssignmentsController(
         WbcDbContext context,
-        IMapper mapper)
+        IMapper mapper,
+        AuditLogService auditLogService)
     {
         _context = context;
         _mapper = mapper;
+        _auditLogService = auditLogService;
     }
 
-    // GET: api/cellassignments
+    private int? GetCurrentUserID()
+    {
+        var userID = User.FindFirstValue(
+            ClaimTypes.NameIdentifier);
+
+        return int.TryParse(userID, out var id) ? id : null;
+    }
+
+    // Validate that the authenticated account still exists and is active.
+    private async Task<int?> GetActiveUserIDAsync()
+    {
+        var id = GetCurrentUserID();
+
+        if (id == null)
+            return null;
+
+        var isActive = await _context.users
+            .AnyAsync(u =>
+                u.UserID == id.Value &&
+                u.IsActive == true);
+
+        return isActive ? id : null;
+    }
+
+    private static string? NormalizeRemarks(string? remarks)
+    {
+        return string.IsNullOrWhiteSpace(remarks)
+            ? null
+            : remarks.Trim();
+    }
+
+    // Roll back the assignment transaction before recording
+    // the rejected attempt outside that transaction.
+    private async Task<ActionResult> DenyAsync(
+        IDbContextTransaction transaction,
+        int userID,
+        int prisonerID,
+        int cellID,
+        string reason,
+        ActionResult response)
+    {
+        await transaction.RollbackAsync();
+
+        // Dispose the completed transaction so the audit service
+        // can save using the DbContext without the rolled-back transaction.
+        await transaction.DisposeAsync();
+
+        try
+        {
+            await _auditLogService.LogAsync(
+                userID,
+                "ASSIGN_DENIED",
+                "CellAssignment",
+                null,
+                JsonSerializer.Serialize(new
+                {
+                    prisonerID,
+                    cellID,
+                    reason
+                }));
+        }
+        catch
+        {
+            // Best-effort logging. Do not turn a 4xx refusal into a 500.
+        }
+
+        return response;
+    }
+
+    // GET: api/cellassignments?active=true&prisonerId=1&cellId=2&page=1&pageSize=50
+    // Total row count is returned in X-Total-Count.
     [HttpGet]
     public async Task<ActionResult<IEnumerable<CellAssignmentResponseDto>>>
-        GetAssignments()
+        GetAssignments(
+            [FromQuery] bool? active,
+            [FromQuery] int? prisonerId,
+            [FromQuery] int? cellId,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = 50)
     {
-        var assignments = await _context.cellassignments
-            .AsNoTracking()
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 200);
+
+        var query = _context.cellassignments.AsNoTracking();
+
+        if (active == true)
+            query = query.Where(a => a.ReleasedAt == null);
+        else if (active == false)
+            query = query.Where(a => a.ReleasedAt != null);
+
+        if (prisonerId.HasValue)
+            query = query.Where(a =>
+                a.PrisonerID == prisonerId.Value);
+
+        if (cellId.HasValue)
+            query = query.Where(a =>
+                a.CellID == cellId.Value);
+
+        var total = await query.CountAsync();
+
+        var assignments = await query
+            .OrderByDescending(a => a.AssignedAt)
+            .ThenByDescending(a => a.AssignmentID)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .ToListAsync();
 
-        var result = _mapper.Map<List<CellAssignmentResponseDto>>(
-            assignments);
+        Response.Headers["X-Total-Count"] = total.ToString();
 
-        return Ok(result);
+        return Ok(
+            _mapper.Map<List<CellAssignmentResponseDto>>(assignments));
     }
 
     // GET: api/cellassignments/{id}
@@ -51,11 +158,13 @@ public class CellAssignmentsController : ControllerBase
             .FirstOrDefaultAsync(a => a.AssignmentID == id);
 
         if (assignment == null)
-            return NotFound("Cell assignment not found.");
+            return NotFound(new
+            {
+                message = "Cell assignment not found."
+            });
 
-        var result = _mapper.Map<CellAssignmentResponseDto>(assignment);
-
-        return Ok(result);
+        return Ok(
+            _mapper.Map<CellAssignmentResponseDto>(assignment));
     }
 
     // POST: api/cellassignments
@@ -63,72 +172,138 @@ public class CellAssignmentsController : ControllerBase
     public async Task<ActionResult<CellAssignmentResponseDto>>
         CreateAssignment(CreateCellAssignmentDto newAssignment)
     {
-        // Get authenticated user ID from JWT
-        var userIDClaim = User.FindFirstValue(
-            ClaimTypes.NameIdentifier);
+        var assignedByUserID = await GetActiveUserIDAsync();
 
-        if (!int.TryParse(userIDClaim, out var assignedByUserID))
-            return Unauthorized("Invalid authenticated user.");
+        if (assignedByUserID == null)
+            return Unauthorized(new
+            {
+                message = "Authenticated user is inactive or does not exist."
+            });
 
-        // Validate authenticated user
-        var assigningUser = await _context.users
-            .FirstOrDefaultAsync(u =>
-                u.UserID == assignedByUserID &&
-                u.IsActive == true);
+        if (newAssignment.PrisonerID <= 0 ||
+            newAssignment.CellID <= 0)
+        {
+            return BadRequest(new
+            {
+                message = "PrisonerID and CellID are required."
+            });
+        }
 
-        if (assigningUser == null)
-            return Unauthorized(
-                "Authenticated user is inactive or does not exist.");
+        var remarks = NormalizeRemarks(newAssignment.Remarks);
 
-        // Begin database transaction
+        if (remarks != null && remarks.Length > MaxRemarksLength)
+            return BadRequest(new
+            {
+                message = $"Remarks cannot exceed {MaxRemarksLength} characters."
+            });
+
+        newAssignment.Remarks = remarks;
+
+        var userID = assignedByUserID.Value;
+
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
 
         try
         {
-            // Lock the selected cell until transaction completes.
-            // Other assignment requests targeting this cell must wait.
-            var cell = await _context.cells
+            // Lock the cell row to coordinate concurrent assignments
+            // targeting the same cell.
+            var lockedCells = await _context.cells
                 .FromSqlInterpolated(
                     $"SELECT * FROM cells WHERE CellID = {newAssignment.CellID} FOR UPDATE")
-                .FirstOrDefaultAsync();
+                .ToListAsync();
+
+            var cell = lockedCells.FirstOrDefault();
 
             if (cell == null)
-                return BadRequest("Cell does not exist.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Cell does not exist.",
+                    BadRequest(new
+                    {
+                        message = "Cell does not exist."
+                    }));
 
-            if (cell.Status == "Inactive")
-                return BadRequest(
-                    "Cannot assign prisoners to an inactive cell.");
+            if (UnassignableCellStatuses.Contains(
+                cell.Status?.Trim(),
+                StringComparer.OrdinalIgnoreCase))
+            {
+                var message =
+                    $"Cannot assign prisoners to a cell with status '{cell.Status}'.";
 
-            // Validate prisoner
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    message,
+                    BadRequest(new { message }));
+            }
+
             var prisoner = await _context.prisoners
                 .FirstOrDefaultAsync(p =>
                     p.PrisonerID == newAssignment.PrisonerID);
 
             if (prisoner == null)
-                return BadRequest("Prisoner does not exist.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Prisoner does not exist.",
+                    BadRequest(new
+                    {
+                        message = "Prisoner does not exist."
+                    }));
 
             if (prisoner.Status != "Active")
-                return BadRequest(
-                    "Cannot assign an inactive prisoner.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Prisoner is not active.",
+                    BadRequest(new
+                    {
+                        message = "Cannot assign an inactive prisoner."
+                    }));
 
-            // Check existing active assignment
+            // Friendly pre-check. The unique database index is
+            // the final protection against concurrent assignments.
             var hasActiveAssignment = await _context.cellassignments
                 .AnyAsync(a =>
                     a.PrisonerID == newAssignment.PrisonerID &&
                     a.ReleasedAt == null);
 
             if (hasActiveAssignment)
-                return Conflict(
-                    "Prisoner already has an active cell assignment.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Prisoner already has an active assignment.",
+                    Conflict(new
+                    {
+                        message = "Prisoner already has an active cell assignment."
+                    }));
 
-            // Validate security-level compatibility
             if (string.IsNullOrWhiteSpace(
                     prisoner.SecurityClassification) ||
                 string.IsNullOrWhiteSpace(cell.SecurityLevel))
             {
-                return BadRequest(
-                    "Prisoner classification and cell security level must be specified.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Missing security classification or cell security level.",
+                    BadRequest(new
+                    {
+                        message = "Prisoner classification and cell security level must be specified."
+                    }));
             }
 
             if (!string.Equals(
@@ -136,21 +311,19 @@ public class CellAssignmentsController : ControllerBase
                 cell.SecurityLevel.Trim(),
                 StringComparison.OrdinalIgnoreCase))
             {
-                return Conflict(
-                    "Prisoner security classification does not match the cell security level.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Security classification does not match cell security level.",
+                    Conflict(new
+                    {
+                        message = "Prisoner security classification does not match the cell security level."
+                    }));
             }
 
-            // Check cell capacity while the cell is locked
-            var currentOccupancy = await _context.cellassignments
-                .CountAsync(a =>
-                    a.CellID == newAssignment.CellID &&
-                    a.ReleasedAt == null);
-
-            if (currentOccupancy >= cell.Capacity)
-                return Conflict(
-                    "Cell has reached its maximum capacity.");
-
-            // Get current occupants
+            // Read current occupants while the cell row is locked.
             var occupantIDs = await _context.cellassignments
                 .Where(a =>
                     a.CellID == newAssignment.CellID &&
@@ -158,9 +331,21 @@ public class CellAssignmentsController : ControllerBase
                 .Select(a => a.PrisonerID)
                 .ToListAsync();
 
-            // Check active separation restrictions
-            var hasRestriction = await _context.separationrestrictions
-                .AnyAsync(r =>
+            if (occupantIDs.Count >= cell.Capacity)
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Cell is at maximum capacity.",
+                    Conflict(new
+                    {
+                        message = "Cell has reached its maximum capacity."
+                    }));
+
+            // Check active separation restrictions.
+            var hasRestriction =
+                await _context.separationrestrictions.AnyAsync(r =>
                     r.IsActive == true &&
                     (
                         (r.PrisonerID1 == newAssignment.PrisonerID &&
@@ -171,31 +356,56 @@ public class CellAssignmentsController : ControllerBase
                     ));
 
             if (hasRestriction)
-                return Conflict(
-                    "Prisoner has an active separation restriction " +
-                    "with an occupant of this cell.");
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Active separation restriction with a current occupant.",
+                    Conflict(new
+                    {
+                        message = "Prisoner has an active separation restriction with an occupant of this cell."
+                    }));
 
-            // Create assignment
+            // Create assignment.
             var assignment = _mapper.Map<cellassignment>(
                 newAssignment);
 
-            assignment.AssignedByUserID = assignedByUserID;
+            assignment.AssignedByUserID = userID;
             assignment.AssignedAt = DateTime.UtcNow;
 
             _context.cellassignments.Add(assignment);
 
             await _context.SaveChangesAsync();
 
-            // Commit only after successful insertion
-            await transaction.CommitAsync();
+            // Record creation with the new values.
+            var auditDescription = JsonSerializer.Serialize(new
+            {
+                oldValues = (object?)null,
+                newValues = new
+                {
+                    assignment.AssignmentID,
+                    assignment.PrisonerID,
+                    assignment.CellID,
+                    assignment.AssignedByUserID,
+                    assignment.AssignedAt,
+                    assignment.Remarks
+                }
+            });
 
-            var result = _mapper.Map<CellAssignmentResponseDto>(
-                assignment);
+            await _auditLogService.LogAsync(
+                userID,
+                "CREATE",
+                "CellAssignment",
+                assignment.AssignmentID,
+                auditDescription);
+
+            await transaction.CommitAsync();
 
             return CreatedAtAction(
                 nameof(GetAssignmentById),
                 new { id = assignment.AssignmentID },
-                result);
+                _mapper.Map<CellAssignmentResponseDto>(assignment));
         }
         catch (DbUpdateException ex)
             when (ex.InnerException is MySqlException mysqlException &&
@@ -203,9 +413,15 @@ public class CellAssignmentsController : ControllerBase
         {
             await transaction.RollbackAsync();
 
-            return Conflict(
-                "A conflicting assignment already exists. " +
-                "Please refresh and try again.");
+            return Conflict(new
+            {
+                message = "A conflicting assignment already exists. Please refresh and try again."
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
         }
     }
 
@@ -216,47 +432,168 @@ public class CellAssignmentsController : ControllerBase
             int id,
             UpdateCellAssignmentDto updatedAssignment)
     {
-        var assignment = await _context.cellassignments
-            .FirstOrDefaultAsync(a => a.AssignmentID == id);
+        var userID = await GetActiveUserIDAsync();
 
-        if (assignment == null)
-            return NotFound("Cell assignment not found.");
+        if (userID == null)
+            return Unauthorized(new
+            {
+                message = "Authenticated user is inactive or does not exist."
+            });
 
-        if (assignment.ReleasedAt != null)
-            return BadRequest(
-                "Cannot update a released assignment.");
+        var remarks = NormalizeRemarks(updatedAssignment.Remarks);
 
-        // Only remarks can be updated
-        assignment.Remarks = updatedAssignment.Remarks;
+        if (remarks != null && remarks.Length > MaxRemarksLength)
+            return BadRequest(new
+            {
+                message = $"Remarks cannot exceed {MaxRemarksLength} characters."
+            });
 
-        await _context.SaveChangesAsync();
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        var result = _mapper.Map<CellAssignmentResponseDto>(
-            assignment);
+        try
+        {
+            // Lock this assignment to prevent concurrent modifications.
+            var lockedAssignments = await _context.cellassignments
+                .FromSqlInterpolated(
+                    $"SELECT * FROM cellassignments WHERE AssignmentID = {id} FOR UPDATE")
+                .ToListAsync();
 
-        return Ok(result);
+            var assignment = lockedAssignments.FirstOrDefault();
+
+            if (assignment == null)
+                return NotFound(new
+                {
+                    message = "Cell assignment not found."
+                });
+
+            if (assignment.ReleasedAt != null)
+                return BadRequest(new
+                {
+                    message = "Cannot update a released assignment."
+                });
+
+            var oldRemarks = assignment.Remarks;
+
+            assignment.Remarks = remarks;
+
+            await _context.SaveChangesAsync();
+
+            var auditDescription = JsonSerializer.Serialize(new
+            {
+                oldValues = new
+                {
+                    remarks = oldRemarks
+                },
+                newValues = new
+                {
+                    remarks = assignment.Remarks
+                }
+            });
+
+            await _auditLogService.LogAsync(
+                userID,
+                "UPDATE",
+                "CellAssignment",
+                assignment.AssignmentID,
+                auditDescription);
+
+            await transaction.CommitAsync();
+
+            return Ok(
+                _mapper.Map<CellAssignmentResponseDto>(assignment));
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 
-    // DELETE: api/cellassignments/{id}
-    // Release prisoner from the assigned cell
+    // DELETE: api/cellassignments/{id}?reason=Transferred
     [HttpDelete("{id}")]
-    public async Task<IActionResult> ReleaseAssignment(int id)
+    public async Task<IActionResult> ReleaseAssignment(
+        int id,
+        [FromQuery] string? reason = null)
     {
-        var assignment = await _context.cellassignments
-            .FirstOrDefaultAsync(a => a.AssignmentID == id);
+        var userID = await GetActiveUserIDAsync();
 
-        if (assignment == null)
-            return NotFound("Cell assignment not found.");
+        if (userID == null)
+            return Unauthorized(new
+            {
+                message = "Authenticated user is inactive or does not exist."
+            });
 
-        if (assignment.ReleasedAt != null)
-            return Conflict(
-                "This assignment has already been released.");
+        reason = NormalizeRemarks(reason);
 
-        assignment.ReleasedAt = DateTime.UtcNow;
+        if (reason != null && reason.Length > MaxRemarksLength)
+            return BadRequest(new
+            {
+                message = $"Reason cannot exceed {MaxRemarksLength} characters."
+            });
 
-        await _context.SaveChangesAsync();
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
 
-        return Ok(
-            "Prisoner successfully released from the cell.");
+        try
+        {
+            // Lock this assignment to prevent simultaneous releases.
+            var lockedAssignments = await _context.cellassignments
+                .FromSqlInterpolated(
+                    $"SELECT * FROM cellassignments WHERE AssignmentID = {id} FOR UPDATE")
+                .ToListAsync();
+
+            var assignment = lockedAssignments.FirstOrDefault();
+
+            if (assignment == null)
+                return NotFound(new
+                {
+                    message = "Cell assignment not found."
+                });
+
+            if (assignment.ReleasedAt != null)
+                return Conflict(new
+                {
+                    message = "This assignment has already been released."
+                });
+
+            var oldReleasedAt = assignment.ReleasedAt;
+
+            assignment.ReleasedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync();
+
+            var auditDescription = JsonSerializer.Serialize(new
+            {
+                oldValues = new
+                {
+                    releasedAt = oldReleasedAt
+                },
+                newValues = new
+                {
+                    releasedAt = assignment.ReleasedAt
+                },
+                reason
+            });
+
+            await _auditLogService.LogAsync(
+                userID,
+                "RELEASE",
+                "CellAssignment",
+                assignment.AssignmentID,
+                auditDescription);
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "Prisoner successfully released from the cell."
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
     }
 }

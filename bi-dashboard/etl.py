@@ -5,9 +5,9 @@ from etl_database import etl_engine
 
 # Only these predefined source tables are allowed.
 SOURCE_TABLES = {
-    "prisoners": "wbc_db.prisoners",
-    "cells": "wbc_db.cells",
-    "cellassignments": "wbc_db.cellassignments",
+    "prisoners": "wbc_db_restored.prisoners",
+    "cells": "wbc_db_restored.cells",
+    "cellassignments": "wbc_db_restored.cellassignments",
 }
 
 
@@ -24,7 +24,7 @@ def run_incremental_load(connection, source_table, count_query, load_query):
     # Get and lock this source table's watermark.
     watermark_query = text("""
         SELECT LastSuccessfulLoad
-        FROM wbc_warehouse.ETLControl
+        FROM wbc_warehouse_restored.ETLControl
         WHERE SourceTable = :source_table
         FOR UPDATE
     """)
@@ -62,7 +62,7 @@ def run_incremental_load(connection, source_table, count_query, load_query):
     # Advance the watermark only after the load succeeds.
     if new_watermark is not None:
         update_watermark_query = text("""
-            UPDATE wbc_warehouse.ETLControl
+            UPDATE wbc_warehouse_restored.ETLControl
             SET LastSuccessfulLoad = :new_watermark
             WHERE SourceTable = :source_table
         """)
@@ -88,13 +88,13 @@ def run_incremental_load(connection, source_table, count_query, load_query):
 def load_dim_prisoner(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db.prisoners
+        FROM wbc_db_restored.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
     load_query = text("""
-        INSERT INTO wbc_warehouse.DimPrisoner (
+        INSERT INTO wbc_warehouse_restored.DimPrisoner (
             SourcePrisonerID,
             Gender,
             LegalStatus,
@@ -111,7 +111,7 @@ def load_dim_prisoner(connection):
             SecurityClassification,
             Status,
             AdmissionDate
-        FROM wbc_db.prisoners
+        FROM wbc_db_restored.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -135,13 +135,13 @@ def load_dim_prisoner(connection):
 def load_dim_cell(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db.cells
+        FROM wbc_db_restored.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
     load_query = text("""
-        INSERT INTO wbc_warehouse.DimCell (
+        INSERT INTO wbc_warehouse_restored.DimCell (
             SourceCellID,
             CellNumber,
             Capacity,
@@ -156,7 +156,7 @@ def load_dim_cell(connection):
             SecurityLevel,
             CellType,
             Status
-        FROM wbc_db.cells
+        FROM wbc_db_restored.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -183,7 +183,7 @@ def load_dim_date(connection):
     """
 
     query = text("""
-        INSERT INTO wbc_warehouse.DimDate (
+        INSERT INTO wbc_warehouse_restored.DimDate (
             DateKey,
             DateValue,
             Year,
@@ -206,12 +206,12 @@ def load_dim_date(connection):
             DAYNAME(event_dates.EventDate)
         FROM (
             SELECT DATE(AssignedAt) AS EventDate
-            FROM wbc_db.cellassignments
+            FROM wbc_db_restored.cellassignments
 
             UNION
 
             SELECT DATE(ReleasedAt) AS EventDate
-            FROM wbc_db.cellassignments
+            FROM wbc_db_restored.cellassignments
             WHERE ReleasedAt IS NOT NULL
         ) AS event_dates
 
@@ -226,13 +226,13 @@ def load_dim_date(connection):
 def load_fact_cell_assignment(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db.cellassignments
+        FROM wbc_db_restored.cellassignments
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
     load_query = text("""
-        INSERT INTO wbc_warehouse.FactCellAssignment (
+        INSERT INTO wbc_warehouse_restored.FactCellAssignment (
             SourceAssignmentID,
             AssignedDateKey,
             ReleasedDateKey,
@@ -264,18 +264,18 @@ def load_fact_cell_assignment(connection):
                 )
                 ELSE NULL
             END
-        FROM wbc_db.cellassignments ca
+        FROM wbc_db_restored.cellassignments ca
 
-        INNER JOIN wbc_warehouse.DimPrisoner dp
+        INNER JOIN wbc_warehouse_restored.DimPrisoner dp
             ON dp.SourcePrisonerID = ca.PrisonerID
 
-        INNER JOIN wbc_warehouse.DimCell dc
+        INNER JOIN wbc_warehouse_restored.DimCell dc
             ON dc.SourceCellID = ca.CellID
 
-        INNER JOIN wbc_warehouse.DimDate assignedDate
+        INNER JOIN wbc_warehouse_restored.DimDate assignedDate
             ON assignedDate.DateValue = DATE(ca.AssignedAt)
 
-        LEFT JOIN wbc_warehouse.DimDate releasedDate
+        LEFT JOIN wbc_warehouse_restored.DimDate releasedDate
             ON releasedDate.DateValue = DATE(ca.ReleasedAt)
 
         WHERE :watermark IS NULL
@@ -303,11 +303,11 @@ def load_fact_cell_assignment(connection):
 def verify_dimensions(connection):
     query = text("""
         SELECT
-            (SELECT COUNT(*) FROM wbc_warehouse.DimPrisoner)
+            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimPrisoner)
                 AS TotalPrisoners,
-            (SELECT COUNT(*) FROM wbc_warehouse.DimCell)
+            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimCell)
                 AS TotalCells,
-            (SELECT COUNT(*) FROM wbc_warehouse.DimDate)
+            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimDate)
                 AS TotalDates
     """)
 
@@ -326,7 +326,7 @@ def verify_fact(connection):
                 CASE WHEN ReleasedAt IS NOT NULL
                 THEN 1 ELSE 0 END
             ) AS ReleasedAssignments
-        FROM wbc_warehouse.FactCellAssignment
+        FROM wbc_warehouse_restored.FactCellAssignment
     """)
 
     return connection.execute(query).mappings().one()
@@ -335,7 +335,7 @@ def verify_fact(connection):
 def verify_watermarks(connection):
     query = text("""
         SELECT SourceTable, LastSuccessfulLoad
-        FROM wbc_warehouse.ETLControl
+        FROM wbc_warehouse_restored.ETLControl
         ORDER BY SourceTable
     """)
 
@@ -390,3 +390,4 @@ if __name__ == "__main__":
     print("\n===================================")
     print("ETL COMPLETED SUCCESSFULLY")
     print("===================================")
+

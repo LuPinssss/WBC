@@ -6,34 +6,34 @@ def reconcile_assignments():
     query = text("""
         SELECT
             (SELECT COUNT(*)
-             FROM wbc_db.cellassignments) AS SourceCount,
+             FROM wbc_db_restored.cellassignments) AS SourceCount,
 
             (SELECT COUNT(*)
-             FROM wbc_warehouse.FactCellAssignment) AS WarehouseCount,
+             FROM wbc_warehouse_restored.FactCellAssignment) AS WarehouseCount,
 
             (SELECT COUNT(*)
-             FROM wbc_db.cellassignments s
-             LEFT JOIN wbc_warehouse.FactCellAssignment f
+             FROM wbc_db_restored.cellassignments s
+             LEFT JOIN wbc_warehouse_restored.FactCellAssignment f
                 ON f.SourceAssignmentID = s.AssignmentID
              WHERE f.SourceAssignmentID IS NULL) AS MissingCount,
 
             (SELECT COUNT(*)
-             FROM wbc_warehouse.FactCellAssignment f
-             LEFT JOIN wbc_db.cellassignments s
+             FROM wbc_warehouse_restored.FactCellAssignment f
+             LEFT JOIN wbc_db_restored.cellassignments s
                 ON s.AssignmentID = f.SourceAssignmentID
              WHERE s.AssignmentID IS NULL) AS ExtraCount,
 
             (SELECT COUNT(*)
-             FROM wbc_db.cellassignments s
-             INNER JOIN wbc_warehouse.FactCellAssignment f
+             FROM wbc_db_restored.cellassignments s
+             INNER JOIN wbc_warehouse_restored.FactCellAssignment f
                 ON f.SourceAssignmentID = s.AssignmentID
-             LEFT JOIN wbc_warehouse.DimPrisoner p
+             LEFT JOIN wbc_warehouse_restored.DimPrisoner p
                 ON p.PrisonerKey = f.PrisonerKey
-             LEFT JOIN wbc_warehouse.DimCell c
+             LEFT JOIN wbc_warehouse_restored.DimCell c
                 ON c.CellKey = f.CellKey
-             LEFT JOIN wbc_warehouse.DimDate ad
+             LEFT JOIN wbc_warehouse_restored.DimDate ad
                 ON ad.DateKey = f.AssignedDateKey
-             LEFT JOIN wbc_warehouse.DimDate rd
+             LEFT JOIN wbc_warehouse_restored.DimDate rd
                 ON rd.DateKey = f.ReleasedDateKey
              WHERE
                 NOT (p.SourcePrisonerID <=> s.PrisonerID)
@@ -94,3 +94,4 @@ if __name__ == "__main__":
     except Exception as error:
         print("\nReconciliation failed due to an error.")
         print(error)
+

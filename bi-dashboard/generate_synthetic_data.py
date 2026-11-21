@@ -1184,6 +1184,764 @@ def insert_cell_assignments(assignments):
     print("Transaction: COMMITTED")
     print("Permanent insertion: SUCCESS")
 
+
+def load_sentence_reference_data():
+    with engine.connect() as connection:
+        prisoners = connection.execute(text("""
+            SELECT
+                p.PrisonerID,
+                p.LegalStatus,
+                p.AdmissionDate,
+                p.DateOfBirth
+            FROM prisoners p
+            WHERE p.Status = 'Active'
+              AND p.PrisonerID > 4
+              AND p.LegalStatus IN ('Convicted', 'Prisoner')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM prisonersentences ps
+                  WHERE ps.PrisonerID = p.PrisonerID
+              )
+            ORDER BY p.PrisonerID
+        """)).mappings().all()
+
+        existing_cases = connection.execute(text("""
+            SELECT CaseNumber
+            FROM prisonersentences
+        """)).scalars().all()
+
+    return {
+        "prisoners": [dict(row) for row in prisoners],
+        "existing_cases": set(existing_cases),
+    }
+
+
+def generate_prisoner_sentences(reference_data, count=2000):
+    prisoners = reference_data["prisoners"]
+    existing_cases = reference_data["existing_cases"]
+
+    if len(prisoners) < count:
+        raise ValueError(
+            f"Not enough eligible prisoners: "
+            f"{len(prisoners)} available, {count} required."
+        )
+
+    selected = random.sample(prisoners, count)
+    sentences = []
+    used_cases = set(existing_cases)
+
+    courts = [
+        "Regional Trial Court - Quezon City",
+        "Regional Trial Court - Manila",
+        "Regional Trial Court - Pasig",
+        "Regional Trial Court - Makati",
+        "Regional Trial Court - Caloocan",
+    ]
+
+    for index, prisoner in enumerate(selected, start=1):
+        prisoner_id = prisoner["PrisonerID"]
+        admission_date = prisoner["AdmissionDate"]
+
+        case_number = f"SYN-2026-{index:06d}"
+
+        if case_number in used_cases:
+            raise ValueError(
+                f"Duplicate case number: {case_number}"
+            )
+
+        used_cases.add(case_number)
+
+        sentence_years = random.randint(1, 15)
+        sentence_months = random.randint(0, 11)
+        sentence_days = random.randint(0, 29)
+
+        today = date.today()
+
+        if admission_date > today:
+            raise ValueError(
+                f"Prisoner {prisoner_id} has a future admission date."
+            )
+
+        maximum_days = min(
+            90,
+            (today - admission_date).days
+        )
+
+        sentencing_date = admission_date + timedelta(
+            days=random.randint(0, maximum_days)
+        )
+
+        sentence_start_date = sentencing_date
+
+        sentence_duration_days = (
+            sentence_years * 365
+            + sentence_months * 30
+            + sentence_days
+        )
+
+        projected_release_date = (
+            sentence_start_date
+            + timedelta(days=sentence_duration_days)
+        )
+
+        if projected_release_date <= today:
+            minimum_duration_days = (
+                today - sentence_start_date
+            ).days + 1
+
+            sentence_years = (
+                minimum_duration_days // 365
+            ) + random.randint(1, 5)
+
+            sentence_months = random.randint(0, 11)
+            sentence_days = random.randint(0, 29)
+
+            sentence_duration_days = (
+                sentence_years * 365
+                + sentence_months * 30
+                + sentence_days
+            )
+
+            projected_release_date = (
+                sentence_start_date
+                + timedelta(days=sentence_duration_days)
+            )
+
+        sentences.append({
+            "PrisonerID": prisoner_id,
+            "CaseNumber": case_number,
+            "CourtName": random.choice(courts),
+            "SentenceNature": "Fixed Term",
+            "SentenceYears": sentence_years,
+            "SentenceMonths": sentence_months,
+            "SentenceDays": sentence_days,
+            "SentencingDate": sentencing_date,
+            "SentenceStartDate": sentence_start_date,
+            "ProjectedReleaseDate": projected_release_date,
+        })
+
+    return sentences
+
+
+def insert_prisoner_sentences(sentences):
+    if len(sentences) != 2000:
+        raise ValueError(
+            f"Expected 2000 sentences, got {len(sentences)}"
+        )
+
+    case_numbers = [s["CaseNumber"] for s in sentences]
+    prisoner_ids = [s["PrisonerID"] for s in sentences]
+
+    if len(set(case_numbers)) != len(case_numbers):
+        raise ValueError("Duplicate case numbers detected.")
+
+    if len(set(prisoner_ids)) != len(prisoner_ids):
+        raise ValueError("Duplicate prisoner IDs detected.")
+
+    insert_query = text("""
+        INSERT INTO prisonersentences (
+            PrisonerID,
+            CaseNumber,
+            CourtName,
+            SentenceNature,
+            SentenceYears,
+            SentenceMonths,
+            SentenceDays,
+            SentencingDate,
+            SentenceStartDate,
+            ProjectedReleaseDate
+        )
+        VALUES (
+            :PrisonerID,
+            :CaseNumber,
+            :CourtName,
+            :SentenceNature,
+            :SentenceYears,
+            :SentenceMonths,
+            :SentenceDays,
+            :SentencingDate,
+            :SentenceStartDate,
+            :ProjectedReleaseDate
+        )
+    """)
+
+    with engine.begin() as connection:
+        existing_count = connection.execute(
+            text("""
+                SELECT COUNT(*)
+                FROM prisonersentences
+            """)
+        ).scalar_one()
+
+        if existing_count != 2:
+            raise RuntimeError(
+                f"Expected 2 existing sentences, "
+                f"found {existing_count}. "
+                "Insertion cancelled."
+            )
+
+        existing_synthetic = connection.execute(
+            text("""
+                SELECT COUNT(*)
+                FROM prisonersentences
+                WHERE CaseNumber LIKE 'SYN-2026-%'
+            """)
+        ).scalar_one()
+
+        if existing_synthetic > 0:
+            raise RuntimeError(
+                "Synthetic sentences already exist. "
+                "Insertion cancelled."
+            )
+
+        connection.execute(insert_query, sentences)
+
+        final_count = connection.execute(
+            text("SELECT COUNT(*) FROM prisonersentences")
+        ).scalar_one()
+
+        if final_count != existing_count + 2000:
+            raise RuntimeError(
+                "Sentence count verification failed."
+            )
+
+    print("PRISONER SENTENCE INSERTION")
+    print("===========================")
+    print("Inserted sentences: 2000")
+    print(f"Total sentences: {final_count}")
+    print("Transaction: COMMITTED")
+
+
+def load_separation_reference_data():
+    with engine.connect() as connection:
+        prisoners = connection.execute(text("""
+            SELECT PrisonerID, AdmissionDate
+            FROM prisoners
+            WHERE Status = 'Active'
+              AND PrisonerID > 4
+            ORDER BY PrisonerID
+        """)).mappings().all()
+
+        users = connection.execute(text("""
+            SELECT u.UserID
+            FROM users u
+            JOIN roles r ON u.RoleID = r.RoleID
+            WHERE u.IsActive = 1
+              AND r.RoleName IN (
+                  'Super Admin',
+                  'Administrator',
+                  'Personnel'
+              )
+            ORDER BY u.UserID
+        """)).scalars().all()
+
+        existing_pairs = connection.execute(text("""
+            SELECT
+                PrisonerIDLow,
+                PrisonerIDHigh
+            FROM separationrestrictions
+        """)).all()
+
+    return {
+        "prisoners": [dict(row) for row in prisoners],
+        "user_ids": list(users),
+        "existing_pairs": {
+            (row[0], row[1])
+            for row in existing_pairs
+        },
+    }
+
+
+def generate_separation_restrictions(reference_data, count=500):
+    prisoners = reference_data["prisoners"]
+    user_ids = reference_data["user_ids"]
+    used_pairs = set(reference_data["existing_pairs"])
+
+    if len(prisoners) < 2:
+        raise ValueError("At least two prisoners are required.")
+
+    if not user_ids:
+        raise ValueError("No authorized users available.")
+
+    reasons = [
+        "Previous physical altercation between prisoners",
+        "Documented threats and intimidation",
+        "Ongoing interpersonal conflict",
+        "Risk of retaliatory violence",
+        "Protective separation recommended",
+        "Previous harassment incident",
+        "Security-related incompatibility",
+        "Conflict identified during risk assessment",
+        "Separation required for institutional safety",
+        "Repeated verbal confrontations",
+    ]
+
+    restrictions = []
+    attempts = 0
+    max_attempts = count * 20
+
+    while len(restrictions) < count:
+        attempts += 1
+
+        if attempts > max_attempts:
+            raise RuntimeError(
+                "Unable to generate enough unique prisoner pairs."
+            )
+
+        prisoner1, prisoner2 = random.sample(prisoners, 2)
+
+        id1 = prisoner1["PrisonerID"]
+        id2 = prisoner2["PrisonerID"]
+
+        normalized_pair = (
+            min(id1, id2),
+            max(id1, id2),
+        )
+
+        if normalized_pair in used_pairs:
+            continue
+
+        used_pairs.add(normalized_pair)
+
+        earliest_created = max(
+            prisoner1["AdmissionDate"],
+            prisoner2["AdmissionDate"],
+        )
+
+        latest_created = date.today()
+
+        if earliest_created > latest_created:
+            raise ValueError(
+                "Prisoner admission date is in the future."
+            )
+
+        days_available = (
+            latest_created - earliest_created
+        ).days
+
+        created_date = earliest_created + timedelta(
+            days=random.randint(0, days_available)
+        )
+
+        created_at = datetime.combine(
+            created_date,
+            time(
+                hour=random.randint(8, 17),
+                minute=random.randint(0, 59),
+                second=random.randint(0, 59),
+            ),
+        )
+        # Prevent creation timestamps from being in the future.
+        if created_at > datetime.now():
+            created_at = datetime.now().replace(microsecond=0)
+
+        restrictions.append({
+            "PrisonerID1": id1,
+            "PrisonerID2": id2,
+            "Reason": random.choice(reasons),
+            "CreatedByUserID": random.choice(user_ids),
+            "CreatedAt": created_at,
+            "IsActive": 1 if random.random() < 0.8 else 0,
+        })
+
+    return restrictions
+
+
+def insert_separation_restrictions(restrictions):
+    if len(restrictions) != 500:
+        raise ValueError(
+            f"Expected 500 restrictions, got {len(restrictions)}"
+        )
+
+    pairs = [
+        tuple(sorted((
+            r["PrisonerID1"],
+            r["PrisonerID2"],
+        )))
+        for r in restrictions
+    ]
+
+    if len(set(pairs)) != 500:
+        raise ValueError("Duplicate prisoner pairs detected.")
+
+    if any(a == b for a, b in pairs):
+        raise ValueError("Self-restriction detected.")
+
+    if any(
+        not r["Reason"] or len(r["Reason"]) > 255
+        for r in restrictions
+    ):
+        raise ValueError("Invalid restriction reason.")
+
+    if any(
+        r["CreatedAt"] > datetime.now()
+        for r in restrictions
+    ):
+        raise ValueError("Future creation timestamp detected.")
+
+    insert_query = text("""
+        INSERT INTO separationrestrictions (
+            PrisonerID1,
+            PrisonerID2,
+            Reason,
+            CreatedByUserID,
+            CreatedAt,
+            IsActive
+        )
+        VALUES (
+            :PrisonerID1,
+            :PrisonerID2,
+            :Reason,
+            :CreatedByUserID,
+            :CreatedAt,
+            :IsActive
+        )
+    """)
+
+    with engine.begin() as connection:
+        database = connection.execute(
+            text("SELECT DATABASE()")
+        ).scalar_one()
+
+        if database != "wbc_db_restored":
+            raise RuntimeError(
+                f"Unexpected database: {database}"
+            )
+
+        existing_count = connection.execute(
+            text("""
+                SELECT COUNT(*)
+                FROM separationrestrictions
+            """)
+        ).scalar_one()
+
+        if existing_count != 2:
+            raise RuntimeError(
+                f"Expected 2 existing restrictions, "
+                f"found {existing_count}. "
+                "Insertion cancelled."
+            )
+
+        existing_pairs = set(connection.execute(text("""
+            SELECT PrisonerIDLow, PrisonerIDHigh
+            FROM separationrestrictions
+        """)).all())
+
+        if set(pairs) & existing_pairs:
+            raise RuntimeError(
+                "Existing prisoner pair conflict detected."
+            )
+
+        connection.execute(insert_query, restrictions)
+
+        final_count = connection.execute(
+            text("""
+                SELECT COUNT(*)
+                FROM separationrestrictions
+            """)
+        ).scalar_one()
+
+        if final_count != existing_count + 500:
+            raise RuntimeError(
+                "Restriction count verification failed."
+            )
+
+        normalized_count = connection.execute(text("""
+            SELECT COUNT(*)
+            FROM separationrestrictions
+            WHERE PrisonerIDLow IS NOT NULL
+              AND PrisonerIDHigh IS NOT NULL
+        """)).scalar_one()
+
+        if normalized_count != final_count:
+            raise RuntimeError(
+                "Normalized pair verification failed."
+            )
+
+    print("SEPARATION RESTRICTION INSERTION")
+    print("================================")
+    print("Inserted restrictions: 500")
+    print(f"Total restrictions: {final_count}")
+    print("Transaction: COMMITTED")
+
+
+def load_visitor_reference_data():
+    with engine.connect() as connection:
+        visitor_role = connection.execute(text("""
+            SELECT RoleID
+            FROM roles
+            WHERE RoleName = 'Visitor'
+        """)).scalar_one()
+
+        existing_emails = connection.execute(text("""
+            SELECT LOWER(Email)
+            FROM users
+        """)).scalars().all()
+
+        existing_visitors = connection.execute(text("""
+            SELECT UserID
+            FROM visitors
+        """)).scalars().all()
+
+        user_count = connection.execute(text("""
+            SELECT COUNT(*)
+            FROM users
+        """)).scalar_one()
+
+        visitor_count = connection.execute(text("""
+            SELECT COUNT(*)
+            FROM visitors
+        """)).scalar_one()
+
+    return {
+        "visitor_role_id": visitor_role,
+        "existing_emails": set(existing_emails),
+        "existing_visitor_user_ids": set(existing_visitors),
+        "user_count": user_count,
+        "visitor_count": visitor_count,
+    }
+
+
+def generate_visitor_accounts(reference_data, count=1000):
+    if reference_data["visitor_role_id"] != 4:
+        raise ValueError("Unexpected Visitor RoleID")
+
+    existing_emails = set(reference_data["existing_emails"])
+
+    accounts = []
+
+    # Deliberately invalid password-hash marker.
+    # These accounts must remain inactive.
+    disabled_password_hash = "!SYNTHETIC_ACCOUNT_DISABLED!"
+
+    for index in range(1, count + 1):
+        first_name = fake.first_name()[:100]
+        last_name = fake.last_name()[:100]
+
+        email = (
+            f"wbc.synthetic.visitor.{index:05d}"
+            "@example.invalid"
+        )
+
+        if email.lower() in existing_emails:
+            raise ValueError(
+                f"Duplicate email detected: {email}"
+            )
+
+        existing_emails.add(email.lower())
+
+        accounts.append({
+            "RoleID": reference_data["visitor_role_id"],
+            "FirstName": first_name,
+            "LastName": last_name,
+            "Email": email,
+            "PasswordHash": disabled_password_hash,
+            "IsActive": 0,
+            "FailedLoginAttempts": 0,
+            "LockoutEnd": None,
+        })
+
+    return accounts
+
+
+def generate_visitor_profiles(accounts):
+    relationships = [
+        "Parent",
+        "Sibling",
+        "Spouse",
+        "Child",
+        "Relative",
+        "Friend",
+        "Guardian",
+    ]
+
+    valid_id_types = [
+        "National ID",
+        "Driver's License",
+        "Passport",
+        "Postal ID",
+        "Voter's ID",
+    ]
+
+    verification_statuses = [
+        "Pending",
+        "Verified",
+    ]
+
+    profiles = []
+
+    for index, account in enumerate(accounts, start=1):
+        # Synthetic contact number, not intended for dialing.
+        contact_number = f"TEST-{index:010d}"
+
+        # Deliberately fictional ID identifier.
+        valid_id_number = f"SYNTHETIC-ID-{index:06d}"
+
+        profiles.append({
+            "AccountEmail": account["Email"],
+            "FirstName": account["FirstName"],
+            "LastName": account["LastName"],
+            "ContactNumber": contact_number,
+            "RelationshipToPrisoner": random.choice(
+                relationships
+            ),
+            "ValidIDType": random.choice(valid_id_types),
+            "ValidIDNumber": valid_id_number,
+            "VerificationStatus": random.choice(
+                verification_statuses
+            ),
+        })
+
+    return profiles
+
+
+def insert_visitor_accounts_and_profiles(accounts, profiles):
+    if len(accounts) != 1000 or len(profiles) != 1000:
+        raise ValueError("Expected exactly 1000 accounts and profiles")
+
+    account_emails = [a["Email"].lower() for a in accounts]
+    profile_emails = [p["AccountEmail"].lower() for p in profiles]
+
+    if len(set(account_emails)) != 1000:
+        raise ValueError("Duplicate account emails")
+
+    if len(set(profile_emails)) != 1000:
+        raise ValueError("Duplicate profile links")
+
+    if set(account_emails) != set(profile_emails):
+        raise ValueError("Account/profile mismatch")
+
+    if any(
+        a["RoleID"] != 4
+        or a["IsActive"] != 0
+        or a["PasswordHash"] != "!SYNTHETIC_ACCOUNT_DISABLED!"
+        or not a["Email"].lower().endswith("@example.invalid")
+        for a in accounts
+    ):
+        raise ValueError("Unsafe synthetic account detected")
+
+    user_insert = text("""
+        INSERT INTO users (
+            RoleID, FirstName, LastName, Email,
+            PasswordHash, IsActive,
+            FailedLoginAttempts, LockoutEnd
+        )
+        VALUES (
+            :RoleID, :FirstName, :LastName, :Email,
+            :PasswordHash, :IsActive,
+            :FailedLoginAttempts, :LockoutEnd
+        )
+    """)
+
+    visitor_insert = text("""
+        INSERT INTO visitors (
+            UserID, FirstName, LastName,
+            ContactNumber, RelationshipToPrisoner,
+            ValidIDType, ValidIDNumber,
+            VerificationStatus
+        )
+        VALUES (
+            :UserID, :FirstName, :LastName,
+            :ContactNumber, :RelationshipToPrisoner,
+            :ValidIDType, :ValidIDNumber,
+            :VerificationStatus
+        )
+    """)
+
+    profiles_by_email = {
+        p["AccountEmail"].lower(): p
+        for p in profiles
+    }
+
+    with engine.begin() as connection:
+        database = connection.execute(
+            text("SELECT DATABASE()")
+        ).scalar_one()
+
+        if database != "wbc_db_restored":
+            raise RuntimeError("Incorrect database")
+
+        users_before = connection.execute(
+            text("SELECT COUNT(*) FROM users")
+        ).scalar_one()
+
+        visitors_before = connection.execute(
+            text("SELECT COUNT(*) FROM visitors")
+        ).scalar_one()
+
+        if users_before != 7 or visitors_before != 3:
+            raise RuntimeError("Unexpected existing record counts")
+
+        existing_emails = set(
+            connection.execute(
+                text("SELECT LOWER(Email) FROM users")
+            ).scalars().all()
+        )
+
+        if existing_emails.intersection(account_emails):
+            raise RuntimeError("Email collision detected")
+
+        for account in accounts:
+            result = connection.execute(user_insert, account)
+
+            user_id = result.lastrowid
+
+            if not user_id:
+                raise RuntimeError("Unable to retrieve new UserID")
+
+            profile = profiles_by_email[account["Email"].lower()]
+
+            visitor_data = {
+                "UserID": user_id,
+                "FirstName": profile["FirstName"],
+                "LastName": profile["LastName"],
+                "ContactNumber": profile["ContactNumber"],
+                "RelationshipToPrisoner":
+                    profile["RelationshipToPrisoner"],
+                "ValidIDType": profile["ValidIDType"],
+                "ValidIDNumber": profile["ValidIDNumber"],
+                "VerificationStatus":
+                    profile["VerificationStatus"],
+            }
+
+            connection.execute(visitor_insert, visitor_data)
+
+        users_after = connection.execute(
+            text("SELECT COUNT(*) FROM users")
+        ).scalar_one()
+
+        visitors_after = connection.execute(
+            text("SELECT COUNT(*) FROM visitors")
+        ).scalar_one()
+
+        linked_count = connection.execute(text("""
+            SELECT COUNT(*)
+            FROM visitors v
+            JOIN users u ON v.UserID = u.UserID
+            WHERE u.Email LIKE
+                'wbc.synthetic.visitor.%@example.invalid'
+              AND u.RoleID = 4
+              AND u.IsActive = 0
+        """)).scalar_one()
+
+        if users_after != 1007:
+            raise RuntimeError("User count validation failed")
+
+        if visitors_after != 1003:
+            raise RuntimeError("Visitor count validation failed")
+
+        if linked_count != 1000:
+            raise RuntimeError("Visitor link validation failed")
+
+    print("WBC VISITOR PERMANENT INSERTION")
+    print("================================")
+    print("Inserted user accounts: 1000")
+    print("Inserted visitor profiles: 1000")
+    print(f"Total users: {users_after}")
+    print(f"Total visitors: {visitors_after}")
+    print(f"Valid linked accounts: {linked_count}")
+    print("Transaction: COMMITTED")
+
 def main():
     print("WBC SYNTHETIC DATA GENERATOR")
     print("============================")

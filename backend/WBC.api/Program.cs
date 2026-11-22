@@ -176,6 +176,15 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("FrontendDev", policy =>
+        policy.WithOrigins("http://localhost:5173")
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .WithExposedHeaders("X-Total-Count"));
+});
+
 var app = builder.Build();
 
 // Configure HTTP request pipeline
@@ -187,6 +196,7 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 app.UseRouting();
+app.UseCors("FrontendDev");
 app.UseRateLimiter();
 // Authentication must come before Authorization
 app.UseAuthentication();

@@ -3,10 +3,12 @@ import Icon from "./Icon";
 import InputField from "./InputField";
 import FormMessage from "./FormMessage";
 import { validateLogin } from "../utils/validation";
+import { apiRequest, setAuthSession } from "../api/client";
 
-export default function LoginForm({ onSwitchMode }) {
+export default function LoginForm({ onSwitchMode, onLoginSuccess }) {
   const [values, setValues] = useState({ username: "", password: "" });
   const [rememberMe, setRememberMe] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
 
   const handleChange = (event) => {
@@ -14,7 +16,7 @@ export default function LoginForm({ onSwitchMode }) {
     setValues((current) => ({ ...current, [name]: value }));
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const error = validateLogin(values);
@@ -23,8 +25,30 @@ export default function LoginForm({ onSwitchMode }) {
       return;
     }
 
-    // TODO: replace with a real API call.
-    setMessage({ type: "ok", text: `Signing in as ${values.username.trim()}…` });
+    setLoading(true);
+    setMessage(null);
+    try {
+      const { data } = await apiRequest("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: values.username.trim(),
+          password: values.password,
+        }),
+      });
+
+      setAuthSession(data);
+      setMessage({ type: "ok", text: `Welcome, ${data.firstName} (${data.role})!` });
+
+      if (typeof onLoginSuccess === "function") {
+        onLoginSuccess(data);
+      } else if (["Personnel", "Administrator", "Super Admin"].includes(data.role)) {
+        window.location.href = "/employee/home";
+      }
+    } catch (err) {
+      setMessage({ type: "err", text: err.message });
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -39,7 +63,7 @@ export default function LoginForm({ onSwitchMode }) {
       <InputField
         icon="user"
         name="username"
-        placeholder="Username or Email"
+        placeholder="Email"
         value={values.username}
         onChange={handleChange}
         autoComplete="username"
@@ -69,8 +93,8 @@ export default function LoginForm({ onSwitchMode }) {
         </button>
       </div>
 
-      <button type="submit" className="primary">
-        Login <Icon name="login" />
+      <button type="submit" className="primary" disabled={loading}>
+        {loading ? "Signing in..." : "Login"} <Icon name="login" />
       </button>
 
       <div className="or">OR</div>

@@ -4,10 +4,8 @@ import {
   Plus,
   Search,
   ShieldAlert,
-  Trash2,
   Power,
   AlertTriangle,
-  Pencil,
   Camera,
   X,
   ArrowUpRight,
@@ -24,24 +22,24 @@ export default function RestrictionList() {
     restrictions,
     prisoners,
     cells,
-    updateRestriction,
     deleteRestriction,
     movePrisonerToCell,
   } = usePrisoners();
 
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("Active");
   const [levelFilter, setLevelFilter] = useState("All");
   const [sortOrder, setSortOrder] = useState("newest");
   const [previewPrisonerId, setPreviewPrisonerId] = useState(null);
+  const [actionError, setActionError] = useState("");
+  const [deactivatingId, setDeactivatingId] = useState(null);
 
-  // Same-cell conflict resolution modal state
   const [resolveConflict, setResolveConflict] = useState(null);
   const [selectedMoverId, setSelectedMoverId] = useState("");
   const [targetCellId, setTargetCellId] = useState("");
 
   const previewPrisoner = useMemo(
-    () => prisoners.find((p) => p.id === previewPrisonerId) || null,
+    () => prisoners.find((p) => Number(p.id) === Number(previewPrisonerId)) || null,
     [prisoners, previewPrisonerId]
   );
 
@@ -62,13 +60,13 @@ export default function RestrictionList() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = restrictions.filter((r) => {
-      const pA = prisoners.find((p) => p.id === r.prisonerA);
-      const pB = prisoners.find((p) => p.id === r.prisonerB);
-      const text = `${r.id} ${r.prisonerA} ${r.prisonerB} ${
-        pA?.firstName || ""
-      } ${pA?.lastName || ""} ${pB?.firstName || ""} ${pB?.lastName || ""} ${
-        r.reason
-      }`.toLowerCase();
+      const pA = prisoners.find((p) => Number(p.id) === Number(r.prisonerA));
+      const pB = prisoners.find((p) => Number(p.id) === Number(r.prisonerB));
+      const text = `${r.id} ${r.displayId || ""} ${r.prisonerA} ${r.prisonerB} ${
+        pA?.displayId || ""
+      } ${pB?.displayId || ""} ${pA?.firstName || ""} ${pA?.lastName || ""} ${
+        pB?.firstName || ""
+      } ${pB?.lastName || ""} ${r.reason}`.toLowerCase();
 
       const matchesQuery = !q || text.includes(q);
       const matchesStatus =
@@ -81,21 +79,22 @@ export default function RestrictionList() {
   }, [restrictions, prisoners, query, statusFilter, levelFilter, sortOrder]);
 
   function formatPrisonerLabel(pid) {
-    const p = prisoners.find((item) => item.id === pid);
-    return p ? `${pid} (${p.firstName} ${p.lastName})` : pid;
+    const p = prisoners.find((item) => Number(item.id) === Number(pid));
+    const labelId = p?.displayId || pid;
+    return p ? `${labelId} (${p.firstName} ${p.lastName})` : String(labelId);
   }
 
-  function handleToggleStatus(rule) {
-    const nextStatus = rule.status === "Active" ? "Inactive" : "Active";
-    updateRestriction(rule.id, { status: nextStatus });
-  }
-
-  function handleDelete(rule) {
-    const ok = window.confirm(
-      `Remove separation restriction ${rule.id} between ${rule.prisonerA} and ${rule.prisonerB}? This will also update their separation flags.`
-    );
-    if (ok) {
-      deleteRestriction(rule.id);
+  async function handleDeactivate(rule) {
+    if (deactivatingId) return;
+    setActionError("");
+    setDeactivatingId(rule.id);
+    try {
+      const res = await deleteRestriction(rule.id, "Deactivated via Employee UI");
+      if (!res?.ok) {
+        setActionError(res?.error || "Failed to deactivate restriction.");
+      }
+    } finally {
+      setDeactivatingId(null);
     }
   }
 
@@ -105,13 +104,13 @@ export default function RestrictionList() {
     setTargetCellId("");
   }
 
-  const moverPrisoner = prisoners.find((p) => p.id === selectedMoverId);
+  const moverPrisoner = prisoners.find((p) => Number(p.id) === Number(selectedMoverId));
   const eligibleCells =
     resolveConflict && moverPrisoner
       ? cells.filter(
           (c) =>
             !c.isTempHolding &&
-            c.id !== resolveConflict.cellId &&
+            Number(c.id) !== Number(resolveConflict.cellId) &&
             c.status !== "Maintenance" &&
             c.occupants.length < c.capacity &&
             isClassificationCompatible(
@@ -129,18 +128,18 @@ export default function RestrictionList() {
         )
       : [];
 
-  function handleConfirmResolve() {
+  async function handleConfirmResolve() {
     if (!resolveConflict || !moverPrisoner || !targetCellId) return;
     const otherId =
-      selectedMoverId === resolveConflict.prisonerA
+      Number(selectedMoverId) === Number(resolveConflict.prisonerA)
         ? resolveConflict.prisonerB
         : resolveConflict.prisonerA;
-    const res = movePrisonerToCell(
+    const res = await movePrisonerToCell(
       moverPrisoner.id,
       targetCellId,
-      `Separated from ${otherId} (${resolveConflict.id}) via Separation Restrictions`
+      `Separated from ${otherId} (${resolveConflict.displayId || resolveConflict.id}) via Separation Restrictions`
     );
-    if (res.ok) {
+    if (res?.ok) {
       setResolveConflict(null);
       setTargetCellId("");
     }
@@ -152,7 +151,8 @@ export default function RestrictionList() {
         <div>
           <h1>Separation Restrictions</h1>
           <p>
-            Manage two-way inmate separation rules ({restrictions.length} total).
+            Manage two-way inmate separation rules ({filtered.length} shown •{" "}
+            {restrictions.length} total).
           </p>
         </div>
 
@@ -177,6 +177,12 @@ export default function RestrictionList() {
           </Link>
         </div>
       </div>
+
+      {actionError && (
+        <div className="e-alert-box is-danger" role="alert">
+          {actionError}
+        </div>
+      )}
 
       {sameCellConflicts.length > 0 && (
         <div className="e-alert-box is-danger" role="alert">
@@ -206,7 +212,7 @@ export default function RestrictionList() {
               <span>
                 Cell <strong>{c.cellId}</strong> ({c.cellName}) houses
                 restricted pair <strong>{c.prisonerA}</strong> and{" "}
-                <strong>{c.prisonerB}</strong> ({c.id}).
+                <strong>{c.prisonerB}</strong> ({c.displayId || c.id}).
               </span>
               <button
                 type="button"
@@ -222,7 +228,6 @@ export default function RestrictionList() {
         </div>
       )}
 
-      {/* Search & Filters */}
       <div className="e-toolbar">
         <div className="e-search-box">
           <Search size={17} aria-hidden="true" />
@@ -252,9 +257,9 @@ export default function RestrictionList() {
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
         >
-          <option value="All">All Statuses</option>
           <option value="Active">Active</option>
           <option value="Inactive">Inactive</option>
+          <option value="All">All Statuses</option>
         </select>
       </div>
 
@@ -282,7 +287,7 @@ export default function RestrictionList() {
             ) : (
               filtered.map((r) => (
                 <tr key={r.id}>
-                  <td style={{ fontWeight: 600 }}>{r.id}</td>
+                  <td style={{ fontWeight: 600 }}>{r.displayId || r.id}</td>
                   <td>
                     <button
                       type="button"
@@ -352,34 +357,22 @@ export default function RestrictionList() {
                   </td>
                   <td>
                     <div className="e-row-actions">
-                      <Link
-                        to={`/employee/restrictions/${r.id}/edit`}
-                        className="e-action-icon e-action-btn"
-                        aria-label={`Edit ${r.id}`}
-                      >
-                        <Pencil size={15} /> Edit
-                      </Link>
-                      <button
-                        type="button"
-                        className="e-action-icon e-action-btn"
-                        aria-label={
-                          r.status === "Active"
-                            ? `Deactivate ${r.id}`
-                            : `Activate ${r.id}`
-                        }
-                        onClick={() => handleToggleStatus(r)}
-                      >
-                        <Power size={15} />{" "}
-                        {r.status === "Active" ? "Deactivate" : "Activate"}
-                      </button>
-                      <button
-                        type="button"
-                        className="e-action-icon e-action-btn is-delete"
-                        aria-label={`Delete ${r.id}`}
-                        onClick={() => handleDelete(r)}
-                      >
-                        <Trash2 size={15} /> Delete
-                      </button>
+                      {r.status === "Active" ? (
+                        <button
+                          type="button"
+                          className="e-action-icon e-action-btn"
+                          aria-label={`Deactivate ${r.displayId || r.id}`}
+                          disabled={deactivatingId === r.id}
+                          onClick={() => handleDeactivate(r)}
+                        >
+                          <Power size={15} />{" "}
+                          {deactivatingId === r.id ? "Deactivating..." : "Deactivate"}
+                        </button>
+                      ) : (
+                        <span className="e-soft" style={{ fontSize: "12px" }}>
+                          —
+                        </span>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -389,7 +382,6 @@ export default function RestrictionList() {
         </table>
       </div>
 
-      {/* Same-Cell Conflict Resolution Modal */}
       {resolveConflict && (
         <div
           className="e-modal-backdrop"
@@ -406,7 +398,7 @@ export default function RestrictionList() {
               <div>
                 <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <AlertTriangle size={20} color="#C62828" />
-                  Resolve Same-Cell Conflict ({resolveConflict.id})
+                  Resolve Same-Cell Conflict ({resolveConflict.displayId || resolveConflict.id})
                 </h2>
                 <p className="e-soft" style={{ margin: "4px 0 0" }}>
                   Move either <strong>{resolveConflict.prisonerA}</strong> or{" "}
@@ -442,10 +434,11 @@ export default function RestrictionList() {
               >
                 {[resolveConflict.prisonerA, resolveConflict.prisonerB].map(
                   (pid) => {
-                    const p = prisoners.find((item) => item.id === pid);
+                    const p = prisoners.find((item) => Number(item.id) === Number(pid));
                     return (
                       <option key={pid} value={pid}>
-                        {pid} — {p ? `${p.firstName} ${p.lastName}` : pid} (
+                        {p?.displayId || pid} —{" "}
+                        {p ? `${p.firstName} ${p.lastName}` : pid} (
                         {p?.classification} Security)
                       </option>
                     );
@@ -472,7 +465,7 @@ export default function RestrictionList() {
                     </option>
                     {eligibleCells.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.id} — {c.name} ({c.classification} •{" "}
+                        {c.displayId || c.id} — {c.name} ({c.classification} •{" "}
                         {c.occupants.length}/{c.capacity} occupied)
                       </option>
                     ))}
@@ -532,7 +525,6 @@ export default function RestrictionList() {
         </div>
       )}
 
-      {/* Prisoner Quick Profile Popup Modal */}
       {previewPrisoner && (
         <div
           className="e-modal-backdrop"
@@ -551,7 +543,7 @@ export default function RestrictionList() {
                   {previewPrisoner.firstName} {previewPrisoner.lastName}
                 </h2>
                 <p className="e-soft" style={{ margin: "2px 0 0" }}>
-                  Inmate Quick Profile • {previewPrisoner.id}
+                  Inmate Quick Profile • {previewPrisoner.displayId || previewPrisoner.id}
                 </p>
               </div>
               <button
@@ -578,7 +570,7 @@ export default function RestrictionList() {
               <div className="e-photo-box">
                 <Camera size={24} />
                 <span>Inmate Photo</span>
-                <span>{previewPrisoner.id}</span>
+                <span>{previewPrisoner.displayId || previewPrisoner.id}</span>
               </div>
 
               <dl className="e-dl" style={{ flex: 1 }}>

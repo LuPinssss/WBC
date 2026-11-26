@@ -15,6 +15,18 @@ using WBC.api.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Allow any origin/port/device during development
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("DevCorsPolicy", policy =>
+    {
+        policy.AllowAnyOrigin()
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .WithExposedHeaders("X-Total-Count");
+    });
+});
+
 // Register services
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddControllers();
@@ -124,6 +136,7 @@ builder.Services
 
 // Authorization
 builder.Services.AddAuthorization();
+
 // Login rate limiting
 builder.Services.AddRateLimiter(options =>
 {
@@ -147,6 +160,7 @@ builder.Services.AddRateLimiter(options =>
         );
     });
 });
+
 // Swagger Bearer Authentication
 builder.Services.AddSwaggerGen(options =>
 {
@@ -176,15 +190,6 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("FrontendDev", policy =>
-        policy.WithOrigins("http://localhost:5173")
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .WithExposedHeaders("X-Total-Count"));
-});
-
 var app = builder.Build();
 
 // Configure HTTP request pipeline
@@ -194,9 +199,8 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
 app.UseRouting();
-app.UseCors("FrontendDev");
+app.UseCors("DevCorsPolicy");
 app.UseRateLimiter();
 // Authentication must come before Authorization
 app.UseAuthentication();

@@ -15,6 +15,7 @@ import { CASE_OFFENSES } from "../../data/samplePrisoners";
 
 const PAGE_SIZE = 8;
 const LIST_STATE_KEY = "wbc_prisoner_list_state";
+const STATUS_OPTIONS = ["Active", "Inactive", "Isolation", "Medical"];
 
 function readSavedState() {
   try {
@@ -27,7 +28,9 @@ function readSavedState() {
 
 function formatDate(iso) {
   if (!iso) return "—";
-  return new Date(`${iso}T00:00:00`).toLocaleDateString("en-US", {
+  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -42,7 +45,7 @@ function statusBadgeClass(status) {
 }
 
 function classBadgeClass(level) {
-  if (level === "Maximum") return "e-badge e-badge-danger";
+  if (level === "Maximum" || level === "High") return "e-badge e-badge-danger";
   if (level === "Medium") return "e-badge e-badge-info";
   return "e-badge e-badge-neutral";
 }
@@ -62,7 +65,7 @@ export default function PrisonerList() {
   const offenseOptions = useMemo(() => {
     const set = new Set(CASE_OFFENSES);
     prisoners.forEach((p) => {
-      if (p.offense) set.add(p.offense);
+      if (p.offense && p.offense !== "—") set.add(p.offense);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [prisoners]);
@@ -70,18 +73,20 @@ export default function PrisonerList() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = prisoners.filter((p) => {
+      const code = String(p.displayId || p.id || "").toLowerCase();
       const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
       const matchesQuery =
         !q ||
         fullName.includes(q) ||
-        p.id.toLowerCase().includes(q) ||
+        code.includes(q) ||
         (p.caseNumber || "").toLowerCase().includes(q) ||
         (p.offense || "").toLowerCase().includes(q);
       const matchesCase = caseFilter === "All" || p.offense === caseFilter;
-      const matchesStatus =
-        statusFilter === "All" || p.status === statusFilter;
+      const matchesStatus = statusFilter === "All" || p.status === statusFilter;
       const matchesClass =
-        classFilter === "All" || p.classification === classFilter;
+        classFilter === "All" ||
+        p.classification === classFilter ||
+        (classFilter === "Maximum" && p.classification === "High");
       const matchesCell =
         cellFilter === "All" ||
         (cellFilter === "Assigned" && Boolean(p.currentCell)) ||
@@ -96,7 +101,20 @@ export default function PrisonerList() {
       );
     });
 
-    return sortOrder === "newest" ? [...list].reverse() : list;
+    return [...list].sort((a, b) => {
+      const timeA = a.admissionDate
+        ? new Date(`${String(a.admissionDate).slice(0, 10)}T00:00:00`).getTime()
+        : 0;
+      const timeB = b.admissionDate
+        ? new Date(`${String(b.admissionDate).slice(0, 10)}T00:00:00`).getTime()
+        : 0;
+      if (timeA !== timeB) {
+        return sortOrder === "oldest" ? timeA - timeB : timeB - timeA;
+      }
+      return sortOrder === "oldest"
+        ? Number(a.prisonerID || 0) - Number(b.prisonerID || 0)
+        : Number(b.prisonerID || 0) - Number(a.prisonerID || 0);
+    });
   }, [
     prisoners,
     query,
@@ -171,12 +189,13 @@ export default function PrisonerList() {
     }
   }
 
-  function handleDelete(prisoner) {
+  async function handleDelete(prisoner) {
+    const label = prisoner.displayId || prisoner.id;
     const ok = window.confirm(
-      `Remove ${prisoner.firstName} ${prisoner.lastName} (${prisoner.id}) from the simulation list?`
+      `Remove ${prisoner.firstName} ${prisoner.lastName} (${label})? Use Edit -> Inactive if marking an inmate inactive.`
     );
     if (!ok) return;
-    const result = deletePrisoner(prisoner.id);
+    const result = await deletePrisoner(prisoner.id);
     if (result && !result.ok) {
       window.alert(result.error);
     }
@@ -213,19 +232,21 @@ export default function PrisonerList() {
               setSortOrder((prev) => (prev === "oldest" ? "newest" : "oldest"));
               setPage(1);
             }}
-            title="Toggle order between Oldest and Newest additions"
+            title="Sort by admission date: Oldest to Newest or Newest to Oldest"
           >
             <ArrowUpDown size={16} />
-            {sortOrder === "oldest" ? "Order: Oldest First" : "Order: Newest First"}
+            {sortOrder === "oldest"
+              ? "Order: Oldest Admitted"
+              : "Order: Newest Admitted"}
           </button>
           <button
             type="button"
             className="e-btn e-btn-outline"
             onClick={handleReset}
-            title="Restore initial sample simulation data"
+            title="Refresh records from backend"
           >
             <RotateCcw size={16} />
-            Reset Demo Data
+            Refresh Data
           </button>
           <Link
             to="/employee/prisoners/new"
@@ -238,14 +259,13 @@ export default function PrisonerList() {
         </div>
       </div>
 
-      {/* Search & Filters */}
       <div className="e-toolbar">
         <div className="e-search-box">
           <Search size={17} aria-hidden="true" />
           <input
             type="text"
             className="e-input"
-            placeholder="Search name, ID, case #, or offense..."
+            placeholder="Search name, Prisoner ID, case #, or offense..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -256,14 +276,14 @@ export default function PrisonerList() {
 
         <select
           className="e-select"
-          aria-label="Filter by case offense"
+          aria-label="Filter by offense"
           value={caseFilter}
           onChange={(e) => {
             setCaseFilter(e.target.value);
             setPage(1);
           }}
         >
-          <option value="All">All Cases / Offenses</option>
+          <option value="All">All Offenses</option>
           {offenseOptions.map((off) => (
             <option key={off} value={off}>
               {off}
@@ -281,10 +301,11 @@ export default function PrisonerList() {
           }}
         >
           <option value="All">All Statuses</option>
-          <option value="Active">Active</option>
-          <option value="Isolation">Isolation</option>
-          <option value="Medical">Medical</option>
-          <option value="Released">Released</option>
+          {STATUS_OPTIONS.map((st) => (
+            <option key={st} value={st}>
+              {st}
+            </option>
+          ))}
         </select>
 
         <select
@@ -297,7 +318,7 @@ export default function PrisonerList() {
           }}
         >
           <option value="All">All Classifications</option>
-          <option value="Maximum">Maximum</option>
+          <option value="Maximum">Maximum / High</option>
           <option value="Medium">Medium</option>
           <option value="Minimum">Minimum</option>
         </select>
@@ -317,7 +338,6 @@ export default function PrisonerList() {
         </select>
       </div>
 
-      {/* Data Table */}
       <div className="e-table-wrap">
         <table className="e-table">
           <thead>
@@ -342,9 +362,10 @@ export default function PrisonerList() {
             ) : (
               paginated.map((p) => {
                 const initials = `${p.firstName[0] || ""}${p.lastName[0] || ""}`;
+                const displayCode = p.displayId || p.id;
                 return (
                   <tr key={p.id}>
-                    <td style={{ fontWeight: 600 }}>{p.id}</td>
+                    <td style={{ fontWeight: 600 }}>{displayCode}</td>
                     <td>
                       <div className="e-person-cell">
                         <span className="e-mini-avatar" aria-hidden="true">
@@ -369,24 +390,10 @@ export default function PrisonerList() {
                               Separation alert
                             </span>
                           )}
-                          {p.tempMaintenanceFrom && (
-                            <span
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "4px",
-                                fontSize: "11px",
-                                color: "#B26A00",
-                                marginLeft: p.separationFlag ? "8px" : 0,
-                              }}
-                            >
-                              Temp transfer ({p.tempMaintenanceFrom})
-                            </span>
-                          )}
                         </div>
                       </div>
                     </td>
-                    <td>{p.offense}</td>
+                    <td>{p.offense || "—"}</td>
                     <td>
                       <span className={classBadgeClass(p.classification)}>
                         {p.classification}
@@ -441,7 +448,6 @@ export default function PrisonerList() {
         </table>
       </div>
 
-      {/* Pagination */}
       <div className="e-pagination">
         <span>
           Showing {filtered.length === 0 ? 0 : startIndex + 1}–

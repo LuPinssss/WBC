@@ -1,59 +1,107 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Save, PlusCircle, AlertTriangle, ArrowRightLeft } from "lucide-react";
+import {
+  ArrowLeft,
+  Save,
+  PlusCircle,
+  AlertTriangle,
+  ArrowRightLeft,
+  Trash2,
+} from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
+
+const BACKEND_CELL_LEVELS = ["Medium", "High"];
+
+function normalizeCellLevel(level) {
+  const val = String(level || "").trim().toLowerCase();
+  if (val === "high" || val === "maximum") return "High";
+  return "Medium";
+}
+
+function buildFormState(existing, today) {
+  if (!existing) {
+    return {
+      name: "",
+      building: "",
+      block: "",
+      classification: "Medium",
+      isSingleCell: false,
+      capacity: "4",
+      status: "Available",
+      maintenanceStart: today,
+      maintenanceEnd: "",
+    };
+  }
+
+  return {
+    name: existing.name || existing.cellNumber || "",
+    building: existing.building || "",
+    block: existing.block || "",
+    classification: normalizeCellLevel(
+      existing.securityLevel ?? existing.classification
+    ),
+    isSingleCell: Boolean(existing.isSingleCell) || Number(existing.capacity) === 1,
+    capacity: String(existing.capacity ?? 1),
+    status: existing.status || "Available",
+    maintenanceStart: existing.maintenanceStart || today,
+    maintenanceEnd: existing.maintenanceEnd || "",
+  };
+}
 
 export default function CellForm() {
   const { id } = useParams();
+  const numericId = Number(id);
   const isEdit = Boolean(id);
   const navigate = useNavigate();
+
   const {
     cells,
     buildings,
+    loading,
     addBuilding,
     addBlockToBuilding,
     addCell,
     updateCell,
+    deactivateCell,
     transferAllForMaintenance,
   } = usePrisoners();
 
-  const existing = isEdit ? cells.find((c) => c.id === id) : null;
+  const existing = isEdit
+    ? cells.find(
+        (c) =>
+          (Number.isFinite(numericId) && numericId > 0 && Number(c.id) === numericId) ||
+          String(c.id) === String(id) ||
+          String(c.cellID) === String(id)
+      )
+    : null;
+
   const today = new Date().toISOString().slice(0, 10);
 
-  const [form, setForm] = useState(() => {
-    if (!existing) {
-      return {
-        name: "",
-        building: "",
-        block: "",
-        classification: "Medium",
-        isSingleCell: false,
-        capacity: "4",
-        status: "Available",
-        maintenanceStart: today,
-        maintenanceEnd: "",
-      };
-    }
-    return {
-      name: existing.name,
-      building: existing.building || "",
-      block: existing.block || "",
-      classification: existing.classification,
-      isSingleCell: Boolean(existing.isSingleCell),
-      capacity: String(existing.capacity),
-      status: existing.status,
-      maintenanceStart: existing.maintenanceStart || today,
-      maintenanceEnd: existing.maintenanceEnd || "",
-    };
-  });
-
+  const [form, setForm] = useState(() => buildFormState(existing, today));
   const [errors, setErrors] = useState({});
   const [bannerError, setBannerError] = useState("");
   const [showMaintTransferPrompt, setShowMaintTransferPrompt] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [newBuildingName, setNewBuildingName] = useState("");
   const [newBlockName, setNewBlockName] = useState("");
   const [structureMsg, setStructureMsg] = useState("");
+
+  useEffect(() => {
+    if (existing) {
+      setForm(buildFormState(existing, today));
+      setErrors({});
+      setBannerError("");
+    }
+  }, [existing, today]);
+
+  if (loading && isEdit && !existing) {
+    return (
+      <div className="e-page">
+        <p className="e-soft">Loading cell record...</p>
+      </div>
+    );
+  }
 
   if (isEdit && !existing) {
     return (
@@ -66,6 +114,7 @@ export default function CellForm() {
     );
   }
 
+  const occupantCount = existing?.occupants?.length ?? 0;
   const selectedBuildingObj = buildings.find((b) => b.name === form.building);
   const availableBlocks = selectedBuildingObj ? selectedBuildingObj.blocks : [];
 
@@ -101,21 +150,24 @@ export default function CellForm() {
 
   function validate() {
     const nextErrors = {};
-    if (!form.name.trim()) nextErrors.name = "Cell name is required.";
+    if (!form.name.trim()) nextErrors.name = "Cell number / name is required.";
 
     const cap = form.isSingleCell ? 1 : Number(form.capacity);
-    if (!form.isSingleCell && (form.capacity === "" || Number.isNaN(cap) || cap < 1 || cap > 20)) {
+    if (
+      !form.isSingleCell &&
+      (form.capacity === "" || Number.isNaN(cap) || cap < 1 || cap > 20)
+    ) {
       nextErrors.capacity = "Enter a valid capacity between 1 and 20.";
     }
 
-    if (isEdit && cap < existing.occupants.length) {
-      nextErrors.capacity = `Cannot lower capacity (${cap}) below current occupants (${existing.occupants.length}). Transfer prisoners first.`;
+    if (isEdit && cap < occupantCount) {
+      nextErrors.capacity = `Cannot lower capacity (${cap}) below current occupants (${occupantCount}). Transfer prisoners first.`;
     }
 
     if (form.status === "Maintenance") {
       if (!form.maintenanceStart) {
         nextErrors.maintenanceStart = "Select a maintenance start date.";
-      } else if (form.maintenanceStart < today) {
+      } else if (!isEdit && form.maintenanceStart < today) {
         nextErrors.maintenanceStart = "Start date cannot be earlier than today.";
       }
       if (!form.maintenanceEnd) {
@@ -129,15 +181,20 @@ export default function CellForm() {
     return Object.keys(nextErrors).length === 0;
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate() || submitting) return;
+
+    setSubmitting(true);
+    const chosenLevel = normalizeCellLevel(form.classification);
 
     const payload = {
       name: form.name.trim(),
+      cellNumber: form.name.trim(),
       building: form.building,
       block: form.block,
-      classification: form.classification,
+      securityLevel: chosenLevel,
+      classification: chosenLevel,
       isSingleCell: form.isSingleCell,
       capacity: form.isSingleCell ? 1 : Number(form.capacity),
       status: form.status,
@@ -145,47 +202,96 @@ export default function CellForm() {
       maintenanceEnd: form.status === "Maintenance" ? form.maintenanceEnd : "",
     };
 
-    if (!isEdit) {
-      const created = addCell(payload);
-      navigate(`/employee/cells/${created.id}`);
-      return;
-    }
-
-    const res = updateCell(existing.id, payload);
-    if (!res.ok) {
-      setBannerError(res.error);
-      if (res.needsMaintenanceTransfer) {
-        setShowMaintTransferPrompt(true);
+    try {
+      if (!isEdit) {
+        const created = await addCell(payload);
+        if (!created?.ok) {
+          setBannerError(created?.error || "Failed to create cell.");
+          return;
+        }
+        const nextId = created.id ?? created.data?.cellID ?? created.data?.CellID;
+        navigate(nextId ? `/employee/cells/${nextId}` : "/employee/cells");
+        return;
       }
-      return;
+
+      const res = await updateCell(existing.id, payload);
+      if (!res?.ok) {
+        setBannerError(res?.error || "Failed to update cell.");
+        if (res?.needsMaintenanceTransfer) {
+          setShowMaintTransferPrompt(true);
+        }
+        return;
+      }
+      navigate(`/employee/cells/${existing.id}`);
+    } finally {
+      setSubmitting(false);
     }
-    navigate(`/employee/cells/${existing.id}`);
   }
 
-  function handleConfirmMaintenanceTransfer() {
-    if (!validate()) return;
+  async function handleRemoveCell() {
+    if (!existing || submitting) return;
+    setBannerError("");
+
+    if (occupantCount > 0) {
+      setBannerError(
+        `Warning: Cell ${existing.name || existing.id} still has ${occupantCount} assigned prisoner(s). Transfer or release all prisoners from this cell before removing it.`
+      );
+      return;
+    }
+
+    const ok = window.confirm(
+      `Warning: Remove cell "${existing.name || existing.id}"? This will mark the cell as Inactive.`
+    );
+    if (!ok) return;
+
+    setSubmitting(true);
+    try {
+      const res = await deactivateCell(existing.id);
+      if (!res?.ok) {
+        setBannerError(res?.error || "Unable to remove cell.");
+        return;
+      }
+      navigate("/employee/cells");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmMaintenanceTransfer() {
+    if (!validate() || !existing || submitting) return;
     const confirmed = window.confirm(
-      `Finalize temporary transfer of all ${existing.occupants.length} prisoner(s) out of ${existing.id} and activate Maintenance mode?`
+      `Finalize temporary transfer of all ${occupantCount} prisoner(s) out of ${existing.name || existing.id} and activate Maintenance mode?`
     );
     if (!confirmed) return;
 
-    const pendingEdits = {
-      name: form.name.trim(),
-      building: form.building,
-      block: form.block,
-      classification: form.classification,
-      isSingleCell: form.isSingleCell,
-      capacity: form.isSingleCell ? 1 : Number(form.capacity),
-    };
-
-    const res = transferAllForMaintenance(
-      existing.id,
-      form.maintenanceStart,
-      form.maintenanceEnd,
-      pendingEdits
-    );
-    if (res.ok) {
+    setSubmitting(true);
+    try {
+      const res = await transferAllForMaintenance(existing.id);
+      if (!res?.ok) {
+        setBannerError(res?.error || "Failed to transfer prisoners for maintenance.");
+        return;
+      }
+      const chosenLevel = normalizeCellLevel(form.classification);
+      const updated = await updateCell(existing.id, {
+        name: form.name.trim(),
+        cellNumber: form.name.trim(),
+        building: form.building,
+        block: form.block,
+        securityLevel: chosenLevel,
+        classification: chosenLevel,
+        isSingleCell: form.isSingleCell,
+        capacity: form.isSingleCell ? 1 : Number(form.capacity),
+        status: "Maintenance",
+        maintenanceStart: form.maintenanceStart,
+        maintenanceEnd: form.maintenanceEnd,
+      });
+      if (!updated?.ok) {
+        setBannerError(updated?.error || "Failed to update cell to Maintenance.");
+        return;
+      }
       navigate(`/employee/cells/${existing.id}`);
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -197,30 +303,34 @@ export default function CellForm() {
 
       <div className="e-head-row">
         <div>
-          <h1>{isEdit ? `Edit Cell (${existing.id})` : "Create New Cell"}</h1>
+          <h1>
+            {isEdit
+              ? `Edit Cell (${existing.displayId || existing.id})`
+              : "Create New Cell"}
+          </h1>
           <p>
             Configure cell capacity, security classification, and facility building/block placement.
           </p>
         </div>
       </div>
-
       {bannerError && (
         <div className="e-alert-box is-danger" role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600 }}>
             <AlertTriangle size={18} />
-            Action Blocked
+            Action Warning / Blocked
           </div>
           <p style={{ margin: "6px 0 0" }}>{bannerError}</p>
 
-          {showMaintTransferPrompt && isEdit && existing.occupants.length > 0 && (
+          {showMaintTransferPrompt && isEdit && occupantCount > 0 && (
             <div style={{ marginTop: "12px" }}>
               <button
                 type="button"
                 className="e-btn e-btn-primary"
+                disabled={submitting}
                 onClick={handleConfirmMaintenanceTransfer}
               >
                 <ArrowRightLeft size={16} />
-                Transfer All Prisoners (Temporary) & Activate Maintenance
+                Transfer All Prisoners & Activate Maintenance
               </button>
             </div>
           )}
@@ -228,7 +338,6 @@ export default function CellForm() {
       )}
 
       <form className="e-form-stack" onSubmit={handleSubmit} noValidate>
-        {/* Section 1: Facility Location */}
         <section className="e-card">
           <h2>1. Facility Building & Block</h2>
 
@@ -321,24 +430,30 @@ export default function CellForm() {
           </div>
 
           {structureMsg && (
-            <p style={{ marginTop: "10px", fontSize: "13px", color: "var(--e-indigo)", fontWeight: 500 }}>
+            <p
+              style={{
+                marginTop: "10px",
+                fontSize: "13px",
+                color: "var(--e-indigo)",
+                fontWeight: 500,
+              }}
+            >
               {structureMsg}
             </p>
           )}
         </section>
 
-        {/* Section 2: Cell Specifications & Capacity */}
         <section className="e-card">
           <h2>2. Cell Specifications & Capacity</h2>
           <div className="e-form-grid">
             <div className="e-field">
               <label htmlFor="cellName">
-                Cell Name <span className="e-req">*</span>
+                Cell Number / Name <span className="e-req">*</span>
               </label>
               <input
                 id="cellName"
                 className={`e-input ${errors.name ? "has-err" : ""}`}
-                placeholder="e.g. Isolation Pod 01 or General Unit B"
+                placeholder="e.g. Cell 101 or Isolation Pod 01"
                 value={form.name}
                 onChange={(e) => setField("name", e.target.value)}
               />
@@ -355,9 +470,11 @@ export default function CellForm() {
                 value={form.classification}
                 onChange={(e) => setField("classification", e.target.value)}
               >
-                <option value="Minimum">Minimum Security</option>
-                <option value="Medium">Medium Security</option>
-                <option value="Maximum">Maximum Security</option>
+                {BACKEND_CELL_LEVELS.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl} Security
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -371,7 +488,11 @@ export default function CellForm() {
                     setForm((prev) => ({
                       ...prev,
                       isSingleCell: checked,
-                      capacity: checked ? "1" : prev.capacity === "1" ? "2" : prev.capacity,
+                      capacity: checked
+                        ? "1"
+                        : prev.capacity === "1"
+                        ? "2"
+                        : prev.capacity,
                     }));
                     setErrors((prev) => ({ ...prev, capacity: "" }));
                   }}
@@ -424,7 +545,7 @@ export default function CellForm() {
                   <input
                     id="maintStart"
                     type="date"
-                    min={today}
+                    min={isEdit ? undefined : today}
                     className={`e-input ${errors.maintenanceStart ? "has-err" : ""}`}
                     value={form.maintenanceStart}
                     onChange={(e) => {
@@ -466,14 +587,27 @@ export default function CellForm() {
           </div>
         </section>
 
-        <div className="e-head-actions">
-          <button type="submit" className="e-btn e-btn-primary">
-            <Save size={17} />
-            {isEdit ? "Save Cell Changes" : "Create Cell"}
-          </button>
-          <Link to="/employee/cells" className="e-btn e-btn-outline">
-            Cancel
-          </Link>
+        <div
+          className="e-head-actions"
+          style={{ justifyContent: "space-between", flexWrap: "wrap" }}
+        >
+          <div className="e-head-actions">
+            <button
+              type="submit"
+              className="e-btn e-btn-primary"
+              disabled={submitting}
+            >
+              <Save size={17} />
+              {submitting
+                ? "Saving..."
+                : isEdit
+                ? "Save Cell Changes"
+                : "Create Cell"}
+            </button>
+            <Link to="/employee/cells" className="e-btn e-btn-outline">
+              Cancel
+            </Link>
+          </div>
         </div>
       </form>
     </div>

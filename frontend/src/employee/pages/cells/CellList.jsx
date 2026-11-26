@@ -27,8 +27,9 @@ function readSavedState() {
 }
 
 export function getTankClass(cell) {
+  const occupantsCount = Array.isArray(cell.occupants) ? cell.occupants.length : 0;
   if (cell.status === "Maintenance") return "e-cell-tank is-maint";
-  const ratio = cell.capacity > 0 ? cell.occupants.length / cell.capacity : 0;
+  const ratio = cell.capacity > 0 ? occupantsCount / cell.capacity : 0;
   if (ratio >= 1) return "e-cell-tank is-full";
   if (ratio >= 0.75) return "e-cell-tank is-near";
   return "e-cell-tank is-available";
@@ -42,7 +43,7 @@ function statusBadgeClass(status) {
 }
 
 function classBadgeClass(level) {
-  if (level === "Maximum") return "e-badge e-badge-danger";
+  if (level === "High" || level === "Maximum") return "e-badge e-badge-danger";
   if (level === "Medium") return "e-badge e-badge-info";
   return "e-badge e-badge-neutral";
 }
@@ -64,7 +65,9 @@ export default function CellList() {
   const [showStatsModal, setShowStatsModal] = useState(false);
 
   const quickCell = useMemo(
-    () => cells.find((c) => c.id === quickCellId) || null,
+    () =>
+      cells.find((c) => Number(c.id) === Number(quickCellId) || c.id === quickCellId) ||
+      null,
     [cells, quickCellId]
   );
 
@@ -88,26 +91,29 @@ export default function CellList() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return cells.filter((c) => {
+      const occ = Array.isArray(c.occupants) ? c.occupants.length : 0;
       const matchesQuery =
         !q ||
-        c.id.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q) ||
+        String(c.id).toLowerCase().includes(q) ||
+        String(c.displayId || "").toLowerCase().includes(q) ||
+        String(c.name || "").toLowerCase().includes(q) ||
         (c.building || "").toLowerCase().includes(q) ||
         (c.block || "").toLowerCase().includes(q) ||
-        c.classification.toLowerCase().includes(q) ||
-        c.status.toLowerCase().includes(q);
+        String(c.classification || "").toLowerCase().includes(q) ||
+        String(c.status || "").toLowerCase().includes(q);
 
-      const matchesId = cellIdFilter === "All" || c.id === cellIdFilter;
+      const matchesId = cellIdFilter === "All" || String(c.id) === String(cellIdFilter);
       const matchesBuilding =
         buildingFilter === "All" || (c.building || "Unassigned") === buildingFilter;
       const matchesBlock =
         blockFilter === "All" || (c.block || "Unassigned") === blockFilter;
       const matchesClass =
-        classFilter === "All" || c.classification === classFilter;
-      const matchesStatus =
-        statusFilter === "All" || c.status === statusFilter;
+        classFilter === "All" ||
+        (classFilter === "High"
+          ? c.classification === "High" || c.classification === "Maximum"
+          : c.classification === classFilter);
+      const matchesStatus = statusFilter === "All" || c.status === statusFilter;
 
-      const occ = c.occupants.length;
       const ratio = c.capacity > 0 ? occ / c.capacity : 0;
       const matchesOccupancy =
         occupancyFilter === "All" ||
@@ -209,7 +215,10 @@ export default function CellList() {
 
   const regularCells = cells.filter((c) => !c.isTempHolding);
   const totalCapacity = regularCells.reduce((s, c) => s + c.capacity, 0);
-  const totalOccupied = regularCells.reduce((s, c) => s + c.occupants.length, 0);
+  const totalOccupied = regularCells.reduce(
+    (s, c) => s + (Array.isArray(c.occupants) ? c.occupants.length : 0),
+    0
+  );
   const maintCount = regularCells.filter((c) => c.status === "Maintenance").length;
 
   return (
@@ -284,7 +293,7 @@ export default function CellList() {
           <option value="All">All Cell IDs</option>
           {cells.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.id}
+              {c.displayId || c.id}
             </option>
           ))}
         </select>
@@ -335,9 +344,8 @@ export default function CellList() {
           }}
         >
           <option value="All">All Classifications</option>
-          <option value="Minimum">Minimum</option>
           <option value="Medium">Medium</option>
-          <option value="Maximum">Maximum</option>
+          <option value="High">High</option>
         </select>
 
         <select
@@ -398,16 +406,17 @@ export default function CellList() {
               </tr>
             ) : (
               paginated.map((c) => {
+                const occCount = Array.isArray(c.occupants) ? c.occupants.length : 0;
                 const pct =
                   c.capacity > 0
-                    ? Math.min(100, Math.round((c.occupants.length / c.capacity) * 100))
+                    ? Math.min(100, Math.round((occCount / c.capacity) * 100))
                     : 0;
                 return (
                   <tr key={c.id}>
                     <td>
                       <div
                         className={getTankClass(c)}
-                        title={`${c.occupants.length} of ${c.capacity} (${pct}%)`}
+                        title={`${occCount} of ${c.capacity} (${pct}%)`}
                       >
                         <div
                           className="e-cell-liquid"
@@ -417,12 +426,12 @@ export default function CellList() {
                           {c.status === "Maintenance" ? (
                             <Wrench size={16} />
                           ) : (
-                            `${c.occupants.length}/${c.capacity}`
+                            `${occCount}/${c.capacity}`
                           )}
                         </span>
                       </div>
                     </td>
-                    <td style={{ fontWeight: 600 }}>{c.id}</td>
+                    <td style={{ fontWeight: 600 }}>{c.displayId || c.id}</td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{c.name}</div>
                       {c.isSingleCell && (
@@ -432,7 +441,7 @@ export default function CellList() {
                       )}
                     </td>
                     <td>
-                      <strong>{c.occupants.length}</strong> prisoner(s)
+                      <strong>{occCount}</strong> prisoner(s)
                     </td>
                     <td>
                       <div>
@@ -450,9 +459,7 @@ export default function CellList() {
                       </span>
                     </td>
                     <td>
-                      <span className={statusBadgeClass(c.status)}>
-                        {c.status}
-                      </span>
+                      <span className={statusBadgeClass(c.status)}>{c.status}</span>
                     </td>
                     <td>
                       <div className="e-row-actions">
@@ -486,8 +493,7 @@ export default function CellList() {
       <div className="e-pagination">
         <span>
           Showing {filtered.length === 0 ? 0 : startIndex + 1}–
-          {Math.min(startIndex + PAGE_SIZE, filtered.length)} of{" "}
-          {filtered.length} cells
+          {Math.min(startIndex + PAGE_SIZE, filtered.length)} of {filtered.length} cells
         </span>
         <div className="e-page-btns">
           <button
@@ -511,10 +517,7 @@ export default function CellList() {
 
       {/* Quick View Popup Modal */}
       {quickCell && (
-        <div
-          className="e-modal-backdrop"
-          onClick={() => setQuickCellId(null)}
-        >
+        <div className="e-modal-backdrop" onClick={() => setQuickCellId(null)}>
           <div
             className="e-modal"
             role="dialog"
@@ -526,9 +529,8 @@ export default function CellList() {
               <div>
                 <h2>{quickCell.name}</h2>
                 <p className="e-soft" style={{ margin: "2px 0 0" }}>
-                  Cell ID: <strong>{quickCell.id}</strong> •{" "}
-                  {quickCell.building || "No Building"} /{" "}
-                  {quickCell.block || "No Block"}
+                  Cell ID: <strong>{quickCell.displayId || quickCell.id}</strong> •{" "}
+                  {quickCell.building || "No Building"} / {quickCell.block || "No Block"}
                 </p>
               </div>
               <button
@@ -561,7 +563,10 @@ export default function CellList() {
                         ? 100
                         : quickCell.capacity > 0
                         ? Math.round(
-                            (quickCell.occupants.length / quickCell.capacity) *
+                            ((Array.isArray(quickCell.occupants)
+                              ? quickCell.occupants.length
+                              : 0) /
+                              quickCell.capacity) *
                               100
                           )
                         : 0
@@ -571,7 +576,11 @@ export default function CellList() {
                 <span className="e-cell-tank-label">
                   {quickCell.status === "Maintenance"
                     ? "MAINT"
-                    : `${quickCell.occupants.length}/${quickCell.capacity}`}
+                    : `${
+                        Array.isArray(quickCell.occupants)
+                          ? quickCell.occupants.length
+                          : 0
+                      }/${quickCell.capacity}`}
                 </span>
               </div>
 
@@ -585,15 +594,27 @@ export default function CellList() {
                   </span>
                 </div>
                 <div style={{ fontSize: "14px" }}>
-                  <strong>{quickCell.occupants.length}</strong> of{" "}
-                  <strong>{quickCell.capacity}</strong> beds occupied (
+                  <strong>
+                    {Array.isArray(quickCell.occupants) ? quickCell.occupants.length : 0}
+                  </strong>{" "}
+                  of <strong>{quickCell.capacity}</strong> beds occupied (
                   {quickCell.capacity > 0
                     ? Math.round(
-                        (quickCell.occupants.length / quickCell.capacity) * 100
+                        ((Array.isArray(quickCell.occupants)
+                          ? quickCell.occupants.length
+                          : 0) /
+                          quickCell.capacity) *
+                          100
                       )
                     : 0}
                   % •{" "}
-                  {Math.max(0, quickCell.capacity - quickCell.occupants.length)}{" "}
+                  {Math.max(
+                    0,
+                    quickCell.capacity -
+                      (Array.isArray(quickCell.occupants)
+                        ? quickCell.occupants.length
+                        : 0)
+                  )}{" "}
                   available)
                 </div>
                 {quickCell.maintenanceStart && (
@@ -607,18 +628,18 @@ export default function CellList() {
 
             <div style={{ marginBottom: "18px" }}>
               <strong style={{ fontSize: "13px" }}>Current Occupants:</strong>
-              {quickCell.occupants.length === 0 ? (
+              {!Array.isArray(quickCell.occupants) || quickCell.occupants.length === 0 ? (
                 <p className="e-soft" style={{ margin: "6px 0 0" }}>
                   No prisoners currently inside this cell.
                 </p>
               ) : (
                 <ul className="e-list" style={{ marginTop: "6px" }}>
                   {quickCell.occupants.map((pid) => {
-                    const p = prisoners.find((item) => item.id === pid);
+                    const p = prisoners.find((item) => Number(item.id) === Number(pid));
                     return (
                       <li key={pid} className="e-row" style={{ padding: "8px 10px" }}>
                         <span>
-                          <strong>{pid}</strong> —{" "}
+                          <strong>{p?.displayId || pid}</strong> —{" "}
                           {p ? `${p.firstName} ${p.lastName}` : "Inmate"}
                         </span>
                         <span className="e-soft">{p?.classification}</span>
@@ -702,9 +723,7 @@ export default function CellList() {
               <div className="e-card">
                 <div className="e-stat-top">
                   <div className="e-stat-value" style={{ fontSize: "32px" }}>
-                    <AnimatedNumber
-                      target={Math.max(0, totalCapacity - totalOccupied)}
-                    />
+                    <AnimatedNumber target={Math.max(0, totalCapacity - totalOccupied)} />
                   </div>
                   <DeltaBadge value={dailyStats.availableSpacesDelta} />
                 </div>

@@ -3,13 +3,58 @@ import Icon from "./Icon";
 import InputField from "./InputField";
 import FormMessage from "./FormMessage";
 import { validateLogin } from "../utils/validation";
-import { apiRequest, setAuthSession } from "../api/client";
 
-export default function LoginForm({ onSwitchMode, onLoginSuccess }) {
+function getCandidateApiBases() {
+  const bases = [];
+  const envUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+  if (envUrl) bases.push(envUrl);
+
+  const host = window.location.hostname || "localhost";
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+
+  // Same-origin / Vite proxy first when on localhost
+  if (isLocal) {
+    bases.push("");
+  }
+
+  // Common backend ports on current host (works across devices on LAN too)
+  const commonPorts = [5214, 5000, 5001, 5155, 7080];
+  for (const port of commonPorts) {
+    const scheme = port === 7080 ? "https" : "http";
+    const candidate = `${scheme}://${host}:${port}`;
+    if (!bases.includes(candidate)) bases.push(candidate);
+  }
+
+  return bases;
+}
+
+async function postLoginToApi(payload) {
+  const bases = getCandidateApiBases();
+  let lastError = null;
+
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      return { res, data, apiBase: base || window.location.origin };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error("Unable to reach backend API.");
+}
+
+export default function LoginForm({ onSwitchMode }) {
   const [values, setValues] = useState({ username: "", password: "" });
   const [rememberMe, setRememberMe] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const handleChange = (event) => {
     const { name, value } = event.target;
@@ -25,29 +70,37 @@ export default function LoginForm({ onSwitchMode, onLoginSuccess }) {
       return;
     }
 
-    setLoading(true);
-    setMessage(null);
+    const loginId = values.username.trim();
+    setSubmitting(true);
+    setMessage({ type: "ok", text: `Signing in as ${loginId}…` });
+
     try {
-      const { data } = await apiRequest("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          email: values.username.trim(),
-          password: values.password,
-        }),
+      const { res, data, apiBase } = await postLoginToApi({
+        email: loginId,
+        username: loginId,
+        password: values.password,
       });
 
-      setAuthSession(data);
-      setMessage({ type: "ok", text: `Welcome, ${data.firstName} (${data.role})!` });
-
-      if (typeof onLoginSuccess === "function") {
-        onLoginSuccess(data);
-      } else if (["Personnel", "Administrator", "Super Admin"].includes(data.role)) {
-        window.location.href = "/employee/home";
+      if (!res.ok) {
+        setMessage({
+          type: "err",
+          text: data.message || "Login failed. Check credentials.",
+        });
+        setSubmitting(false);
+        return;
       }
-    } catch (err) {
-      setMessage({ type: "err", text: err.message });
-    } finally {
-      setLoading(false);
+
+      localStorage.setItem(
+        "wbc_auth",
+        JSON.stringify({ ...data, apiBase, rememberMe })
+      );
+      window.location.href = "/employee/home";
+    } catch {
+      setMessage({
+        type: "err",
+        text: "Cannot reach backend API on any configured port. Make sure dotnet run is running.",
+      });
+      setSubmitting(false);
     }
   };
 
@@ -93,8 +146,8 @@ export default function LoginForm({ onSwitchMode, onLoginSuccess }) {
         </button>
       </div>
 
-      <button type="submit" className="primary" disabled={loading}>
-        {loading ? "Signing in..." : "Login"} <Icon name="login" />
+      <button type="submit" className="primary" disabled={submitting}>
+        {submitting ? "Signing in..." : "Login"} <Icon name="login" />
       </button>
 
       <div className="or">OR</div>

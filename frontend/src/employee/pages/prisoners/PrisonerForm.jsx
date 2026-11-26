@@ -7,6 +7,8 @@ import {
   OFFENSE_CLASSIFICATION_MAP,
 } from "../../data/samplePrisoners";
 
+const STATUS_OPTIONS = ["Active", "Inactive", "Isolation", "Medical"];
+
 const EMPTY_FORM = {
   firstName: "",
   lastName: "",
@@ -27,9 +29,16 @@ export default function PrisonerForm() {
   const { id } = useParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
-  const { prisoners, addPrisoner, updatePrisoner } = usePrisoners();
+  const { prisoners, sentences, addPrisoner, updatePrisoner } = usePrisoners();
 
-  const existing = isEdit ? prisoners.find((p) => p.id === id) : null;
+  const existing = isEdit
+    ? prisoners.find(
+        (p) =>
+          String(p.id) === String(id) ||
+          String(p.prisonerID) === String(id) ||
+          p.displayId === id
+      )
+    : null;
 
   const [form, setForm] = useState(() => {
     if (!existing) return EMPTY_FORM;
@@ -37,19 +46,24 @@ export default function PrisonerForm() {
     return {
       ...EMPTY_FORM,
       ...existing,
-      offense: isPreset ? existing.offense : "__other__",
-      customOffense: isPreset ? "" : existing.offense,
+      status: STATUS_OPTIONS.includes(existing.status) ? existing.status : "Active",
+      caseNumber:
+        existing.caseNumber && existing.caseNumber !== "—"
+          ? existing.caseNumber
+          : getNextCaseNumber(prisoners, sentences),
+      offense: isPreset ? existing.offense : existing.offense ? "__other__" : "",
+      customOffense: isPreset ? "" : existing.offense || "",
       sentenceYears: String(existing.sentenceYears ?? ""),
     };
   });
 
-  const [offenseSearch, setOffenseSearch] = useState(() => {
-    if (!existing) return "";
-    return existing.offense || "";
-  });
+  const [offenseSearch, setOffenseSearch] = useState(() =>
+    existing ? existing.offense || "" : ""
+  );
   const [showOffenseDropdown, setShowOffenseDropdown] = useState(false);
   const [errors, setErrors] = useState({});
   const [bannerError, setBannerError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const matchingOffenses = useMemo(() => {
     const q = offenseSearch.trim().toLowerCase();
@@ -87,9 +101,9 @@ export default function PrisonerForm() {
       offense: selectedOffense,
       classification: mappedClass || prev.classification,
       caseNumber:
-        !isEdit && selectedOffense
-          ? prev.caseNumber || getNextCaseNumber(prisoners)
-          : prev.caseNumber,
+        prev.caseNumber && prev.caseNumber !== "—"
+          ? prev.caseNumber
+          : getNextCaseNumber(prisoners, sentences),
     }));
     setOffenseSearch(
       selectedOffense === "__other__" ? "Other (Specify)" : selectedOffense
@@ -125,12 +139,16 @@ export default function PrisonerForm() {
     return Object.keys(nextErrors).length === 0;
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     if (!validate()) return;
 
     const resolvedOffense =
       form.offense === "__other__" ? form.customOffense.trim() : form.offense;
+    const docket =
+      form.caseNumber && form.caseNumber !== "—"
+        ? form.caseNumber
+        : getNextCaseNumber(prisoners, sentences);
 
     const payload = {
       firstName: form.firstName.trim(),
@@ -139,28 +157,34 @@ export default function PrisonerForm() {
       gender: form.gender,
       address: form.address.trim(),
       admissionDate: form.admissionDate,
+      legalStatus: existing?.legalStatus || "Detained",
+      prisonerCategory: resolvedOffense,
       status: form.status,
-      caseNumber: form.caseNumber || getNextCaseNumber(prisoners),
+      caseNumber: docket,
       offense: resolvedOffense,
       court: form.court.trim(),
       sentenceYears: Number(form.sentenceYears),
       classification: form.classification,
     };
 
+    setSubmitting(true);
     if (isEdit) {
-      const res = updatePrisoner(existing.id, payload);
-      if (res && !res.ok) {
-        setBannerError(res.error);
+      const res = await updatePrisoner(existing.id, payload);
+      setSubmitting(false);
+      if (!res?.ok) {
+        setBannerError(res?.error || "Failed to update prisoner.");
         return;
       }
-      navigate(`/employee/prisoners/${existing.id}`, {
-        state: {
-          releasedRestrictionNotices: res.releasedRestrictionNotices || [],
-        },
-      });
+      navigate(`/employee/prisoners/${existing.id}`);
     } else {
-      const created = addPrisoner(payload);
-      navigate(`/employee/prisoners/${created.id}`);
+      const created = await addPrisoner(payload);
+      setSubmitting(false);
+      if (!created?.ok) {
+        setBannerError(created?.error || "Failed to admit prisoner.");
+        return;
+      }
+      const nextId = created.id || "";
+      navigate(nextId ? `/employee/prisoners/${nextId}` : "/employee/prisoners");
     }
   }
 
@@ -173,7 +197,9 @@ export default function PrisonerForm() {
       <div className="e-head-row">
         <div>
           <h1>
-            {isEdit ? `Edit Prisoner (${existing.id})` : "Admit New Prisoner"}
+            {isEdit
+              ? `Edit Prisoner (${existing.displayId || existing.id})`
+              : "Admit New Prisoner"}
           </h1>
           <p>
             Fields marked with <span className="e-req">*</span> are mandatory
@@ -295,10 +321,11 @@ export default function PrisonerForm() {
                 value={form.status}
                 onChange={(e) => setField("status", e.target.value)}
               >
-                <option value="Active">Active</option>
-                <option value="Isolation">Isolation</option>
-                <option value="Medical">Medical</option>
-                <option value="Released">Released</option>
+                {STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -307,7 +334,6 @@ export default function PrisonerForm() {
         <section className="e-card">
           <h2>3. Legal & Case Information</h2>
           <div className="e-form-grid">
-            {/* Searchable Case / Offense Engine */}
             <div className="e-field e-combo-wrap">
               <label htmlFor="offenseSearchInput">
                 Primary Offense (Search & Select) <span className="e-req">*</span>
@@ -319,7 +345,7 @@ export default function PrisonerForm() {
                   type="text"
                   autoComplete="off"
                   className={`e-input ${errors.offense ? "has-err" : ""}`}
-                  placeholder="Type to search offense (e.g. Theft, Burglary, Homicide)..."
+                  placeholder="Type to search offense..."
                   value={offenseSearch}
                   onFocus={() => setShowOffenseDropdown(true)}
                   onChange={(e) => {
@@ -386,12 +412,12 @@ export default function PrisonerForm() {
             </div>
 
             <div className="e-field">
-              <label htmlFor="caseNumber">Case Number</label>
+              <label htmlFor="caseNumber">Case / Docket Number</label>
               <input
                 id="caseNumber"
                 className="e-input"
                 value={form.caseNumber}
-                placeholder="Auto-generated upon selecting offense"
+                placeholder="Auto-generated docket number"
                 readOnly
               />
             </div>
@@ -454,21 +480,22 @@ export default function PrisonerForm() {
                 value={form.classification}
                 onChange={(e) => setField("classification", e.target.value)}
               >
-                <option value="Minimum">Minimum Security</option>
                 <option value="Medium">Medium Security</option>
-                <option value="Maximum">Maximum Security</option>
+                <option value="Maximum">Maximum / High Security</option>
+                <option value="Minimum">Minimum Security</option>
               </select>
-              <span className="e-soft" style={{ fontSize: "12px" }}>
-                Automatically mapped from the selected offense; officers can override if needed.
-              </span>
             </div>
           </div>
         </section>
 
         <div className="e-head-actions">
-          <button type="submit" className="e-btn e-btn-primary">
+          <button type="submit" className="e-btn e-btn-primary" disabled={submitting}>
             <Save size={17} />
-            {isEdit ? "Save Changes" : "Confirm & Admit Prisoner"}
+            {submitting
+              ? "Saving..."
+              : isEdit
+              ? "Save Changes"
+              : "Confirm & Admit Prisoner"}
           </button>
           <Link to="/employee/prisoners" className="e-btn e-btn-outline">
             Cancel

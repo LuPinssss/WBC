@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Save,
@@ -19,13 +19,12 @@ function PrisonerSearchPicker({
   prisoners,
   selectedId,
   disabledId,
-  disabled,
   onSelect,
 }) {
   const [query, setQuery] = useState(() => {
-    const found = prisoners.find((p) => p.id === selectedId);
+    const found = prisoners.find((p) => String(p.id) === String(selectedId));
     return found
-      ? `${found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
+      ? `${found.displayId || found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
       : "";
   });
   const [open, setOpen] = useState(false);
@@ -36,10 +35,10 @@ function PrisonerSearchPicker({
       setQuery("");
       return;
     }
-    const found = prisoners.find((p) => p.id === selectedId);
+    const found = prisoners.find((p) => String(p.id) === String(selectedId));
     if (found) {
       setQuery(
-        `${found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
+        `${found.displayId || found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
       );
     }
   }, [selectedId, prisoners]);
@@ -57,9 +56,9 @@ function PrisonerSearchPicker({
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     return prisoners.filter((p) => {
-      if (p.id === disabledId) return false;
+      if (String(p.id) === String(disabledId)) return false;
       if (!q) return true;
-      return `${p.id} ${p.firstName} ${p.lastName} ${p.classification} ${
+      return `${p.displayId || p.id} ${p.firstName} ${p.lastName} ${p.classification} ${
         p.currentCell || "unassigned"
       }`
         .toLowerCase()
@@ -79,11 +78,10 @@ function PrisonerSearchPicker({
             id={id}
             type="text"
             autoComplete="off"
-            disabled={disabled}
             className="e-input"
             placeholder="Search by prisoner name, ID, security level, or cell..."
             value={query}
-            onFocus={() => !disabled && setOpen(true)}
+            onFocus={() => setOpen(true)}
             onChange={(e) => {
               setQuery(e.target.value);
               setOpen(true);
@@ -92,7 +90,7 @@ function PrisonerSearchPicker({
           />
         </div>
 
-        {open && !disabled && (
+        {open && (
           <div className="e-combo-menu" role="listbox" aria-label={label}>
             {matches.length === 0 ? (
               <div className="e-combo-empty">
@@ -104,23 +102,23 @@ function PrisonerSearchPicker({
                   type="button"
                   key={p.id}
                   className={`e-combo-item ${
-                    selectedId === p.id ? "is-selected" : ""
+                    String(selectedId) === String(p.id) ? "is-selected" : ""
                   }`}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     onSelect(p.id);
                     setQuery(
-                      `${p.id} — ${p.firstName} ${p.lastName} (${p.classification})`
+                      `${p.displayId || p.id} — ${p.firstName} ${p.lastName} (${p.classification})`
                     );
                     setOpen(false);
                   }}
                 >
                   <span>
-                    <strong>{p.id}</strong> — {p.firstName} {p.lastName}
+                    <strong>{p.displayId || p.id}</strong> — {p.firstName} {p.lastName}
                   </span>
                   <span className="e-soft">
                     {p.classification}
-                    {p.currentCell ? ` • Cell ${p.currentCell}` : " • Unassigned"}
+                    {p.currentCell ? ` • Cell #${p.currentCell}` : " • Unassigned"}
                   </span>
                 </button>
               ))
@@ -133,57 +131,32 @@ function PrisonerSearchPicker({
 }
 
 export default function RestrictionForm() {
-  const { id } = useParams();
-  const isEdit = Boolean(id);
   const navigate = useNavigate();
   const {
     prisoners,
     cells,
     restrictions,
     addRestriction,
-    updateRestriction,
     movePrisonerToCell,
     currentOfficer,
   } = usePrisoners();
 
-  const existing = isEdit ? restrictions.find((r) => r.id === id) : null;
-
-  const [form, setForm] = useState(() => {
-    if (!existing) {
-      return {
-        prisonerA: "",
-        prisonerB: "",
-        level: "Mandatory",
-        status: "Active",
-        reason: "",
-      };
-    }
-    return {
-      prisonerA: existing.prisonerA,
-      prisonerB: existing.prisonerB,
-      level: existing.level,
-      status: existing.status,
-      reason: existing.reason,
-    };
+  const [form, setForm] = useState({
+    prisonerA: "",
+    prisonerB: "",
+    level: "Mandatory",
+    reason: "",
   });
 
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [conflictModal, setConflictModal] = useState(null);
   const [selectedMoverId, setSelectedMoverId] = useState("");
   const [targetCellId, setTargetCellId] = useState("");
 
-  if (isEdit && !existing) {
-    return (
-      <div className="e-page">
-        <p className="e-empty">Restriction "{id}" was not found.</p>
-        <Link to="/employee/restrictions" className="e-back-link">
-          <ArrowLeft size={16} /> Back to Separation Restrictions
-        </Link>
-      </div>
-    );
-  }
-
-  const activePrisoners = prisoners.filter((p) => p.status !== "Released");
+  const activePrisoners = prisoners.filter(
+    (p) => p.status !== "Inactive" && p.status !== "Released"
+  );
   const today = new Date().toISOString().slice(0, 10);
 
   function openConflictModal(sharedCell, pAId, pBId) {
@@ -195,19 +168,21 @@ export default function RestrictionForm() {
     setTargetCellId("");
     setConflictModal({
       cellId: sharedCell.id,
+      cellDisplay: sharedCell.displayId || sharedCell.id,
       cellName: sharedCell.name,
       prisonerAId: pAId,
       prisonerBId: pBId,
     });
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
+    if (submitting) return;
     if (!form.prisonerA || !form.prisonerB) {
       setError("Search and select both prisoners for the separation pair.");
       return;
     }
-    if (form.prisonerA === form.prisonerB) {
+    if (String(form.prisonerA) === String(form.prisonerB)) {
       setError("Prisoner A and Prisoner B must be two different inmates.");
       return;
     }
@@ -216,42 +191,27 @@ export default function RestrictionForm() {
       return;
     }
 
-    if (isEdit) {
-      updateRestriction(existing.id, {
-        level: form.level,
-        status: form.status,
-        reason: form.reason.trim(),
-      });
-      if (form.status === "Active") {
-        const sharedCell = cells.find(
-          (c) =>
-            c.occupants.includes(existing.prisonerA) &&
-            c.occupants.includes(existing.prisonerB)
-        );
-        openConflictModal(sharedCell, existing.prisonerA, existing.prisonerB);
-      } else {
-        navigate("/employee/restrictions");
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await addRestriction({ ...form, level: "Mandatory" });
+      if (!res?.ok) {
+        setError(res?.error || "Failed to save restriction.");
+        return;
       }
-      return;
-    }
 
-    const res = addRestriction(form);
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
-
-    const sharedCell =
-      res.sharedCell ||
-      cells.find(
+      const sharedCell = cells.find(
         (c) =>
-          c.occupants.includes(form.prisonerA) &&
-          c.occupants.includes(form.prisonerB)
+          c.occupants.includes(Number(form.prisonerA)) &&
+          c.occupants.includes(Number(form.prisonerB))
       );
-    openConflictModal(sharedCell, form.prisonerA, form.prisonerB);
+      openConflictModal(sharedCell, Number(form.prisonerA), Number(form.prisonerB));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  const moverPrisoner = prisoners.find((p) => p.id === selectedMoverId);
+  const moverPrisoner = prisoners.find((p) => String(p.id) === String(selectedMoverId));
   const eligibleCells =
     conflictModal && moverPrisoner
       ? cells.filter(
@@ -275,18 +235,14 @@ export default function RestrictionForm() {
         )
       : [];
 
-  function handleRelocateNow() {
+  async function handleRelocateNow() {
     if (!moverPrisoner || !targetCellId) return;
-    const res = movePrisonerToCell(
+    const res = await movePrisonerToCell(
       moverPrisoner.id,
       targetCellId,
-      `Separated from ${
-        selectedMoverId === conflictModal.prisonerAId
-          ? conflictModal.prisonerBId
-          : conflictModal.prisonerAId
-      } via Separation Restrictions`
+      "Separated via Separation Restrictions"
     );
-    if (res.ok) {
+    if (res?.ok) {
       navigate("/employee/restrictions");
     }
   }
@@ -299,11 +255,7 @@ export default function RestrictionForm() {
 
       <div className="e-head-row">
         <div>
-          <h1>
-            {isEdit
-              ? `Edit Separation Restriction (${existing.id})`
-              : "Log Separation Restriction"}
-          </h1>
+          <h1>Log Separation Restriction</h1>
           <p>
             Establish a two-way same-cell separation rule. Enforced immediately
             across cell assignments.
@@ -327,7 +279,6 @@ export default function RestrictionForm() {
               prisoners={activePrisoners}
               selectedId={form.prisonerA}
               disabledId={form.prisonerB}
-              disabled={isEdit}
               onSelect={(pid) => {
                 setForm((prev) => ({ ...prev, prisonerA: pid }));
                 setError("");
@@ -340,7 +291,6 @@ export default function RestrictionForm() {
               prisoners={activePrisoners}
               selectedId={form.prisonerB}
               disabledId={form.prisonerA}
-              disabled={isEdit}
               onSelect={(pid) => {
                 setForm((prev) => ({ ...prev, prisonerB: pid }));
                 setError("");
@@ -353,47 +303,23 @@ export default function RestrictionForm() {
           <h2>2. Enforcement & Audit Details</h2>
           <div className="e-form-grid">
             <div className="e-field">
-              <label htmlFor="ruleLevel">
-                Enforcement Type <span className="e-req">*</span>
-              </label>
-              <select
+              <label htmlFor="ruleLevel">Enforcement Type</label>
+              <input
                 id="ruleLevel"
-                className="e-select"
-                value={form.level}
-                onChange={(e) => setForm({ ...form, level: e.target.value })}
-              >
-                <option value="Mandatory">
-                  Mandatory (Blocks same-cell assignment)
-                </option>
-                <option value="Advisory">
-                  Advisory (Shows warning during assignment)
-                </option>
-              </select>
+                className="e-input"
+                readOnly
+                value="Mandatory (Blocks same-cell assignment)"
+              />
             </div>
 
-            {isEdit ? (
-              <div className="e-field">
-                <label htmlFor="ruleStatus">Status</label>
-                <select
-                  id="ruleStatus"
-                  className="e-select"
-                  value={form.status}
-                  onChange={(e) => setForm({ ...form, status: e.target.value })}
-                >
-                  <option value="Active">Active</option>
-                  <option value="Inactive">Inactive</option>
-                </select>
-              </div>
-            ) : (
-              <div className="e-field">
-                <label>Recorded By / Date</label>
-                <input
-                  className="e-input"
-                  readOnly
-                  value={`${currentOfficer} • ${today}`}
-                />
-              </div>
-            )}
+            <div className="e-field">
+              <label>Recorded By / Date</label>
+              <input
+                className="e-input"
+                readOnly
+                value={`${currentOfficer} • ${today}`}
+              />
+            </div>
 
             <div className="e-field is-full">
               <label htmlFor="ruleReason">
@@ -415,9 +341,13 @@ export default function RestrictionForm() {
         </section>
 
         <div className="e-head-actions">
-          <button type="submit" className="e-btn e-btn-primary">
+          <button
+            type="submit"
+            className="e-btn e-btn-primary"
+            disabled={submitting}
+          >
             <Save size={17} />
-            {isEdit ? "Save Changes" : "Save Separation Restriction"}
+            {submitting ? "Saving..." : "Save Separation Restriction"}
           </button>
           <Link to="/employee/restrictions" className="e-btn e-btn-outline">
             Cancel
@@ -425,7 +355,6 @@ export default function RestrictionForm() {
         </div>
       </form>
 
-      {/* Same-Cell Conflict Resolution Popup */}
       {conflictModal && (
         <div className="e-modal-backdrop">
           <div
@@ -445,7 +374,7 @@ export default function RestrictionForm() {
                   <strong>{conflictModal.prisonerBId}</strong> are currently
                   housed in{" "}
                   <strong>
-                    {conflictModal.cellId} ({conflictModal.cellName})
+                    {conflictModal.cellDisplay} ({conflictModal.cellName})
                   </strong>
                   .
                 </p>
@@ -454,7 +383,7 @@ export default function RestrictionForm() {
 
             <div className="e-field" style={{ marginBottom: "14px" }}>
               <label htmlFor="moverSelect">
-                Select Prisoner to Move Out of {conflictModal.cellId}
+                Select Prisoner to Move Out of {conflictModal.cellDisplay}
               </label>
               <select
                 id="moverSelect"
@@ -470,7 +399,8 @@ export default function RestrictionForm() {
                     const p = prisoners.find((item) => item.id === pid);
                     return (
                       <option key={pid} value={pid}>
-                        {pid} — {p ? `${p.firstName} ${p.lastName}` : pid} (
+                        {p?.displayId || pid} —{" "}
+                        {p ? `${p.firstName} ${p.lastName}` : pid} (
                         {p?.classification} Security)
                       </option>
                     );
@@ -497,7 +427,7 @@ export default function RestrictionForm() {
                     </option>
                     {eligibleCells.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.id} — {c.name} ({c.classification} •{" "}
+                        {c.displayId || c.id} — {c.name} ({c.classification} •{" "}
                         {c.occupants.length}/{c.capacity} occupied)
                       </option>
                     ))}
@@ -532,8 +462,7 @@ export default function RestrictionForm() {
                   <strong>
                     {moverPrisoner?.firstName} {moverPrisoner?.lastName}
                   </strong>
-                  . Create a new compatible cell in Cell Management so they can
-                  be separated safely.
+                  .
                 </div>
 
                 <div className="e-head-actions">

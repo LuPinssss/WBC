@@ -6,6 +6,7 @@ import SignupForm from "./components/SignupForm";
 import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
+import VisitorApp from './visitor/VisitorApp';
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
 const EmployeeApp = lazy(() => import("./employee/EmployeeApp.jsx"));
@@ -14,6 +15,7 @@ export default function App() {
   const [mode, setMode] = useAuthMode();
   const [theme, toggleTheme] = useTheme();
   const [isAdmin, setIsAdmin] = useState(window.location.hash === "#/admin");
+  const [visitorUser, setVisitorUser] = useState(null); // <-- Add state for logged-in/signed-up visitor
 
   useEffect(() => {
     const onHash = () => setIsAdmin(window.location.hash === "#/admin");
@@ -37,6 +39,15 @@ export default function App() {
     );
   }
 
+  if (visitorUser) {
+    return (
+      <VisitorApp
+        currentUser={visitorUser}
+        onLogout={() => setVisitorUser(null)}
+      />
+    );
+  }
+
   return (
     <div className="shell">
       <HeroPanel />
@@ -46,9 +57,15 @@ export default function App() {
           <AuthTabs mode={mode} onChange={setMode} />
           <div className="pane" key={mode}>
             {mode === "login" ? (
-              <LoginForm onSwitchMode={setMode} />
+              <LoginForm
+                onSwitchMode={setMode}
+                onSuccess={(userData) => setVisitorUser(userData)}
+              />
             ) : (
-              <SignupForm onSwitchMode={setMode} />
+              <SignupForm
+                onSwitchMode={setMode}
+                onSuccess={(userData) => setVisitorUser(userData)}
+              />
             )}
           </div>
         </div>

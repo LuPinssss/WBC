@@ -53,7 +53,6 @@ export default function HeroPanel() {
     <aside className="hero" style={{ "--hero-image": `url(${prisonPhoto})` }}>
       <div className="brand">
         <img className="logo" src={wbcLogo} alt="W.B.C logo" />
-        <h1>White Blood Cell</h1>
       </div>
 
       <h2>

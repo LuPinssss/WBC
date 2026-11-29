@@ -3,6 +3,8 @@ import { apiRequest, getAuthSession } from "./apiClient";
 
 const PrisonerContext = createContext(null);
 
+const DEFAULT_BUILDING = "Main Building";
+
 const EMPTY_DAILY_STATS = {
   prisonersDelta: 0,
   availableSpacesDelta: 0,
@@ -51,7 +53,35 @@ export function isClassificationCompatible(prisonerClass, cellClass) {
 
 function toBackendSecurityLevel(level) {
   if (level === "Maximum" || level === "High") return "High";
+  if (level === "Minimum") return "Minimum";
   return "Medium";
+}
+
+function splitSentenceDuration(rawYears) {
+  const rawStr = String(rawYears ?? "").trim();
+  const numeric = Number(rawStr);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return { years: 0, months: 0, days: 0 };
+  }
+  const years = Math.floor(numeric);
+  const decMatch = rawStr.match(/\.(\d+)/);
+  const decPart = decMatch ? decMatch[1] : "";
+  let months = 0;
+  if (years === 0 && decPart === "10") {
+    months = 10;
+  } else if (years === 0 && decPart === "11") {
+    months = 11;
+  } else {
+    const fraction = Number((numeric - years).toFixed(4));
+    months = fraction === 0.5 ? 5 : Math.floor(fraction * 10);
+    if (fraction > 0 && months === 0) {
+      months = 1;
+    }
+  }
+  if (months > 11) {
+    return { years: years + Math.floor(months / 12), months: months % 12, days: 0 };
+  }
+  return { years, months, days: 0 };
 }
 
 function normalizeUiStatus(rawStatus, legalStatus) {
@@ -116,6 +146,8 @@ function normalizePrisoner(raw, activeAssignments = [], activeRestrictions = [],
     offense: categoryOrNature,
     sentenceNature: latestSentence?.sentenceNature ?? "",
     sentenceYears: latestSentence?.sentenceYears ?? raw.sentenceYears ?? 0,
+    sentenceMonths: latestSentence?.sentenceMonths ?? raw.sentenceMonths ?? 0,
+    sentenceDays: latestSentence?.sentenceDays ?? raw.sentenceDays ?? 0,
     court: latestSentence?.courtName ?? raw.court ?? "",
     admissionDate,
     status,
@@ -138,6 +170,8 @@ function normalizeCell(raw, allAssignments = []) {
   const secLevel = raw.securityLevel ?? raw.SecurityLevel ?? raw.classification ?? "Medium";
   const cap = Number(raw.capacity ?? raw.Capacity ?? 0);
   const cellNumber = raw.cellNumber ?? raw.CellNumber ?? "";
+  const rawBuilding = String(raw.building ?? raw.Building ?? "").trim();
+  const rawBlock = String(raw.block ?? raw.Block ?? "").trim();
 
   return {
     ...raw,
@@ -146,8 +180,8 @@ function normalizeCell(raw, allAssignments = []) {
     displayId: formatDisplayId("C", cellId),
     name: cellNumber || raw.name || `Cell ${cellId}`,
     cellNumber,
-    building: raw.building ?? raw.Building ?? "Main Facility",
-    block: raw.block ?? raw.Block ?? "General",
+    building: rawBuilding || DEFAULT_BUILDING,
+    block: rawBlock,
     securityLevel: secLevel,
     classification: secLevel,
     capacity: cap,
@@ -222,6 +256,43 @@ function normalizeSentence(raw) {
   };
 }
 
+function mergeBuildingsList(prevBuildings = [], normCells = []) {
+  const bMap = new Map();
+  bMap.set(DEFAULT_BUILDING, new Set());
+
+  for (const b of prevBuildings) {
+    if (!b?.name) continue;
+    if (!bMap.has(b.name)) bMap.set(b.name, new Set());
+    for (const bl of b.blocks || []) {
+      if (bl) bMap.get(b.name).add(bl);
+    }
+  }
+
+  for (const cell of normCells) {
+    const bName = cell.building || DEFAULT_BUILDING;
+    if (!bMap.has(bName)) bMap.set(bName, new Set());
+    if (cell.block) bMap.get(bName).add(cell.block);
+  }
+
+  const ordered = [];
+  if (bMap.has(DEFAULT_BUILDING)) {
+    ordered.push({
+      name: DEFAULT_BUILDING,
+      blocks: Array.from(bMap.get(DEFAULT_BUILDING)),
+    });
+    bMap.delete(DEFAULT_BUILDING);
+  }
+
+  for (const [name, blockSet] of bMap.entries()) {
+    ordered.push({
+      name,
+      blocks: Array.from(blockSet),
+    });
+  }
+
+  return ordered;
+}
+
 export function PrisonerProvider({ children }) {
   const session = getAuthSession();
   const currentOfficer =
@@ -237,7 +308,7 @@ export function PrisonerProvider({ children }) {
   const [cells, setCells] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [restrictions, setRestrictions] = useState([]);
-  const [buildings, setBuildings] = useState([]);
+  const [buildings, setBuildings] = useState([{ name: DEFAULT_BUILDING, blocks: [] }]);
   const [cellHistory, setCellHistory] = useState({});
   const [dailyStats, setDailyStats] = useState(EMPTY_DAILY_STATS);
   const [activityLog, setActivityLog] = useState([]);
@@ -285,19 +356,7 @@ export function PrisonerProvider({ children }) {
         normalizePrisoner(p, normAssignments, normRestrictions, normSentences)
       );
 
-      const bMap = new Map();
-      for (const cell of normCells) {
-        if (!cell.building) continue;
-        if (!bMap.has(cell.building)) bMap.set(cell.building, new Set());
-        if (cell.block) bMap.get(cell.building).add(cell.block);
-      }
-      setBuildings(
-        Array.from(bMap.entries()).map(([name, blockSet]) => ({
-          name,
-          blocks: Array.from(blockSet),
-        }))
-      );
-
+      setBuildings((prev) => mergeBuildingsList(prev, normCells));
       setAssignments(normAssignments);
       setRestrictions(normRestrictions);
       setSentences(normSentences);
@@ -317,11 +376,10 @@ export function PrisonerProvider({ children }) {
   function addBuilding(name) {
     const trimmed = String(name || "").trim();
     if (!trimmed) return { ok: false, error: "Building name is required." };
-    setBuildings((prev) =>
-      prev.some((b) => b.name.toLowerCase() === trimmed.toLowerCase())
-        ? prev
-        : [...prev, { name: trimmed, blocks: [] }]
-    );
+    setBuildings((prev) => {
+      const exists = prev.some((b) => b.name.toLowerCase() === trimmed.toLowerCase());
+      return exists ? prev : [...prev, { name: trimmed, blocks: [] }];
+    });
     return { ok: true };
   }
 
@@ -333,7 +391,7 @@ export function PrisonerProvider({ children }) {
     }
     setBuildings((prev) =>
       prev.map((b) =>
-        b.name === bTrim && !b.blocks.includes(blTrim)
+        b.name === bTrim && !b.blocks.some((bl) => bl.toLowerCase() === blTrim.toLowerCase())
           ? { ...b, blocks: [...b.blocks, blTrim] }
           : b
       )
@@ -386,10 +444,7 @@ export function PrisonerProvider({ children }) {
       const offenseText = dto.prisonerCategory ?? dto.PrisonerCategory ?? dto.offense ?? null;
       const admissionDate =
         dto.admissionDate ?? dto.AdmissionDate ?? new Date().toISOString().slice(0, 10);
-      const docketNumber =
-        dto.caseNumber && dto.caseNumber !== "—"
-          ? dto.caseNumber
-          : getNextCaseNumber(prisoners, sentences);
+      const docketNumber = String(dto.caseNumber ?? "").trim();
       const uiStatus = ALLOWED_UI_STATUSES.includes(dto.status) ? dto.status : "Active";
 
       const payload = {
@@ -407,18 +462,18 @@ export function PrisonerProvider({ children }) {
         body: JSON.stringify(payload),
       });
       const createdId = Number(data?.prisonerID ?? data?.PrisonerID ?? 0);
-      const years = Number(dto.sentenceYears ?? 0);
+      const duration = splitSentenceDuration(dto.sentenceYears ?? 0);
 
-      if (createdId > 0) {
+      if (createdId > 0 && docketNumber) {
         await apiRequest("/api/prisonersentences", {
           method: "POST",
           body: JSON.stringify({
             PrisonerID: createdId,
             CaseNumber: docketNumber,
             SentenceNature: offenseText || "Fixed Term",
-            SentenceYears: Math.max(0, Math.floor(years)),
-            SentenceMonths: 0,
-            SentenceDays: 0,
+            SentenceYears: duration.years,
+            SentenceMonths: duration.months,
+            SentenceDays: duration.days,
             SentencingDate: admissionDate,
             SentenceStartDate: admissionDate,
           }),
@@ -484,30 +539,26 @@ export function PrisonerProvider({ children }) {
         body: JSON.stringify(payload),
       });
 
-      const years = Number(dto.sentenceYears ?? currentRecord?.sentenceYears ?? 0);
+      const duration = splitSentenceDuration(dto.sentenceYears ?? currentRecord?.sentenceYears ?? 0);
       const existingSentence = sentences
         .filter((s) => Number(s.prisonerID) === numId)
         .sort((a, b) => Number(b.sentenceID) - Number(a.sentenceID))[0];
 
-      const resolvedCaseNumber =
-        dto.caseNumber && dto.caseNumber !== "—"
-          ? dto.caseNumber
-          : existingSentence?.caseNumber || getNextCaseNumber(prisoners, sentences);
+      const trimmedCase = String(dto.caseNumber ?? "").trim();
+      const resolvedCaseNumber = trimmedCase || existingSentence?.caseNumber || "";
 
-      if (existingSentence) {
+      if (existingSentence && resolvedCaseNumber) {
         await apiRequest(`/api/prisonersentences/${existingSentence.sentenceID}`, {
           method: "PUT",
           body: JSON.stringify({
             CaseNumber: resolvedCaseNumber,
             SentenceNature: offenseText || existingSentence.sentenceNature || "Fixed Term",
-            SentenceYears: Number.isFinite(years)
-              ? Math.max(0, Math.floor(years))
-              : existingSentence.sentenceYears,
-            SentenceMonths: existingSentence.sentenceMonths,
-            SentenceDays: existingSentence.sentenceDays,
+            SentenceYears: duration.years,
+            SentenceMonths: duration.months,
+            SentenceDays: duration.days,
           }),
         }).catch(() => {});
-      } else {
+      } else if (resolvedCaseNumber) {
         const today = new Date().toISOString().slice(0, 10);
         await apiRequest("/api/prisonersentences", {
           method: "POST",
@@ -515,9 +566,9 @@ export function PrisonerProvider({ children }) {
             PrisonerID: numId,
             CaseNumber: resolvedCaseNumber,
             SentenceNature: offenseText || "Fixed Term",
-            SentenceYears: Math.max(0, Math.floor(years)),
-            SentenceMonths: 0,
-            SentenceDays: 0,
+            SentenceYears: duration.years,
+            SentenceMonths: duration.months,
+            SentenceDays: duration.days,
             SentencingDate: today,
             SentenceStartDate: today,
           }),
@@ -619,10 +670,14 @@ export function PrisonerProvider({ children }) {
     try {
       const chosenClass =
         dto.securityLevel ?? dto.SecurityLevel ?? dto.classification ?? "Medium";
+      const buildingVal =
+        String(dto.building ?? dto.Building ?? "").trim() || DEFAULT_BUILDING;
+      const blockVal = String(dto.block ?? dto.Block ?? "").trim() || null;
+
       const payload = {
-        CellNumber: dto.cellNumber ?? dto.CellNumber ?? dto.name ?? "",
-        Building: dto.building ?? dto.Building ?? null,
-        Block: dto.block ?? dto.Block ?? null,
+        CellNumber: String(dto.cellNumber ?? dto.CellNumber ?? dto.name ?? "").trim(),
+        Building: buildingVal,
+        Block: blockVal,
         SecurityLevel: toBackendSecurityLevel(chosenClass),
         Capacity: Number(dto.capacity ?? dto.Capacity ?? 1),
         Status: dto.status ?? dto.Status ?? "Available",
@@ -634,7 +689,7 @@ export function PrisonerProvider({ children }) {
       await refreshAll();
       setDailyStats((s) => ({
         ...s,
-        cellsDelta: 1,
+        cellsDelta: s.cellsDelta + 1,
         availableSpacesDelta: payload.Capacity,
       }));
       logActivity("Cell", `Created cell ${payload.CellNumber}`);
@@ -646,15 +701,31 @@ export function PrisonerProvider({ children }) {
 
   async function updateCell(id, dto) {
     const numId = Number(id);
+    const targetCell = cells.find((c) => Number(c.id) === numId);
     const chosenClass =
-      dto.securityLevel ?? dto.SecurityLevel ?? dto.classification ?? "Medium";
+      dto.securityLevel ??
+      dto.SecurityLevel ??
+      dto.classification ??
+      targetCell?.classification ??
+      "Medium";
+    const buildingVal =
+      String(
+        dto.building !== undefined ? dto.building : dto.Building ?? targetCell?.building ?? ""
+      ).trim() || DEFAULT_BUILDING;
+    const blockVal =
+      String(
+        dto.block !== undefined ? dto.block : dto.Block ?? targetCell?.block ?? ""
+      ).trim() || null;
+
     const payload = {
-      CellNumber: dto.cellNumber ?? dto.CellNumber ?? dto.name ?? "",
-      Building: dto.building ?? dto.Building ?? null,
-      Block: dto.block ?? dto.Block ?? null,
+      CellNumber: String(
+        dto.cellNumber ?? dto.CellNumber ?? dto.name ?? targetCell?.cellNumber ?? ""
+      ).trim(),
+      Building: buildingVal,
+      Block: blockVal,
       SecurityLevel: toBackendSecurityLevel(chosenClass),
-      Capacity: Number(dto.capacity ?? dto.Capacity ?? 1),
-      Status: dto.status ?? dto.Status ?? "Available",
+      Capacity: Number(dto.capacity ?? dto.Capacity ?? targetCell?.capacity ?? 1),
+      Status: dto.status ?? dto.Status ?? targetCell?.status ?? "Available",
     };
 
     try {
@@ -667,7 +738,6 @@ export function PrisonerProvider({ children }) {
       logActivity("Cell", `Updated cell ${formatDisplayId("C", numId)}`);
       return { ok: true, data };
     } catch (err) {
-      const targetCell = cells.find((c) => c.id === numId);
       return {
         ok: false,
         error: err.message,
@@ -682,7 +752,7 @@ export function PrisonerProvider({ children }) {
     try {
       await apiRequest(`/api/cells/${numId}`, { method: "DELETE" });
       await refreshAll();
-      setDailyStats((s) => ({ ...s, cellsDelta: -1 }));
+      setDailyStats((s) => ({ ...s, cellsDelta: s.cellsDelta - 1 }));
       logActivity("Cell", `Deactivated cell ${formatDisplayId("C", numId)}`);
       return { ok: true };
     } catch (err) {
@@ -833,7 +903,7 @@ export function PrisonerProvider({ children }) {
         body: JSON.stringify(payload),
       });
       await refreshAll();
-      setDailyStats((s) => ({ ...s, restrictionsDelta: 1 }));
+      setDailyStats((s) => ({ ...s, restrictionsDelta: s.restrictionsDelta + 1 }));
       logActivity(
         "Restriction",
         `Created restriction between ${formatDisplayId("P", payload.PrisonerID1)} and ${formatDisplayId("P", payload.PrisonerID2)}`
@@ -869,7 +939,7 @@ export function PrisonerProvider({ children }) {
         method: "DELETE",
       });
       await refreshAll();
-      setDailyStats((s) => ({ ...s, restrictionsDelta: -1 }));
+      setDailyStats((s) => ({ ...s, restrictionsDelta: s.restrictionsDelta - 1 }));
       logActivity("Restriction", `Deactivated restriction ${formatDisplayId("SR", rId)}`);
       return { ok: true };
     } catch (err) {

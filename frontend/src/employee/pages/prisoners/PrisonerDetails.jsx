@@ -17,6 +17,34 @@ const TABS = [
   { id: "history", label: "Assignment History" },
 ];
 
+function formatSentenceDuration(prisoner) {
+  const rawStr = String(prisoner?.sentenceYears ?? "").trim();
+  const rawYears = Number(rawStr);
+  const monthsFromDb = Number(prisoner?.sentenceMonths ?? 0);
+
+  if (rawStr === "0.5" && monthsFromDb === 0) return "5 months";
+  if (rawStr === "0.10" && monthsFromDb === 0) return "10 months";
+  if (rawStr === "0.11" && monthsFromDb === 0) return "11 months";
+
+  const wholeYears = Math.floor(Math.max(0, rawYears));
+  const fraction = Number((Math.max(0, rawYears) - wholeYears).toFixed(4));
+  let months = monthsFromDb;
+
+  if (months === 0 && fraction > 0) {
+    months = fraction === 0.5 ? 5 : Math.max(1, Math.floor(fraction * 10));
+  }
+
+  const parts = [];
+  if (wholeYears > 0) {
+    parts.push(`${wholeYears} ${wholeYears === 1 ? "year" : "years"}`);
+  }
+  if (months > 0) {
+    parts.push(`${months} ${months === 1 ? "month" : "months"}`);
+  }
+
+  return parts.length > 0 ? parts.join(", ") : "—";
+}
+
 export default function PrisonerDetails() {
   const { id } = useParams();
   const {
@@ -189,7 +217,7 @@ export default function PrisonerDetails() {
               </div>
               <div className="e-dl-row">
                 <dt>Sentence Duration</dt>
-                <dd>{prisoner.sentenceYears} years</dd>
+                <dd>{formatSentenceDuration(prisoner)}</dd>
               </div>
               <div className="e-dl-row">
                 <dt>Sentencing Court</dt>

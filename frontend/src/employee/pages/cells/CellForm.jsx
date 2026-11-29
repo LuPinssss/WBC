@@ -11,6 +11,7 @@ import {
 import { usePrisoners } from "../../data/PrisonerContext";
 
 const BACKEND_CELL_LEVELS = ["Medium", "High"];
+const STARTER_BUILDING = "Main Building";
 
 function normalizeCellLevel(level) {
   const val = String(level || "").trim().toLowerCase();
@@ -22,7 +23,7 @@ function buildFormState(existing, today) {
   if (!existing) {
     return {
       name: "",
-      building: "",
+      building: STARTER_BUILDING,
       block: "",
       classification: "Medium",
       isSingleCell: false,
@@ -35,8 +36,8 @@ function buildFormState(existing, today) {
 
   return {
     name: existing.name || existing.cellNumber || "",
-    building: existing.building || "",
-    block: existing.block || "",
+    building: String(existing.building || "").trim() || STARTER_BUILDING,
+    block: String(existing.block || "").trim(),
     classification: normalizeCellLevel(
       existing.securityLevel ?? existing.classification
     ),
@@ -114,9 +115,23 @@ export default function CellForm() {
     );
   }
 
-  const occupantCount = existing?.occupants?.length ?? 0;
-  const selectedBuildingObj = buildings.find((b) => b.name === form.building);
-  const availableBlocks = selectedBuildingObj ? selectedBuildingObj.blocks : [];
+  const buildingOptions = Array.from(
+    new Set([
+      STARTER_BUILDING,
+      ...buildings.map((b) => b.name).filter(Boolean),
+    ])
+  );
+
+  const activeBuilding = form.building || STARTER_BUILDING;
+  const selectedBuildingObj = buildings.find((b) => b.name === activeBuilding);
+  const availableBlocks = Array.from(
+    new Set([
+      ...(selectedBuildingObj?.blocks || []),
+      ...cells
+        .filter((c) => (c.building || STARTER_BUILDING) === activeBuilding && c.block)
+        .map((c) => c.block),
+    ])
+  );
 
   function setField(name, value) {
     setForm((prev) => ({ ...prev, [name]: value }));
@@ -137,15 +152,15 @@ export default function CellForm() {
   }
 
   function handleCreateBlock() {
-    const res = addBlockToBuilding(form.building, newBlockName);
+    const res = addBlockToBuilding(activeBuilding, newBlockName);
     if (!res.ok) {
       setStructureMsg(res.error);
       return;
     }
     const created = newBlockName.trim();
-    setForm((prev) => ({ ...prev, block: created }));
+    setForm((prev) => ({ ...prev, building: activeBuilding, block: created }));
     setNewBlockName("");
-    setStructureMsg(`Block "${created}" added to ${form.building}.`);
+    setStructureMsg(`Block "${created}" added to ${activeBuilding}.`);
   }
 
   function validate() {
@@ -160,6 +175,7 @@ export default function CellForm() {
       nextErrors.capacity = "Enter a valid capacity between 1 and 20.";
     }
 
+    const occupantCount = existing?.occupants?.length ?? 0;
     if (isEdit && cap < occupantCount) {
       nextErrors.capacity = `Cannot lower capacity (${cap}) below current occupants (${occupantCount}). Transfer prisoners first.`;
     }
@@ -191,7 +207,7 @@ export default function CellForm() {
     const payload = {
       name: form.name.trim(),
       cellNumber: form.name.trim(),
-      building: form.building,
+      building: activeBuilding,
       block: form.block,
       securityLevel: chosenLevel,
       classification: chosenLevel,
@@ -232,15 +248,16 @@ export default function CellForm() {
     if (!existing || submitting) return;
     setBannerError("");
 
-    if (occupantCount > 0) {
+    const occCount = existing?.occupants?.length ?? 0;
+    if (occCount > 0) {
       setBannerError(
-        `Warning: Cell ${existing.name || existing.id} still has ${occupantCount} assigned prisoner(s). Transfer or release all prisoners from this cell before removing it.`
+        `Warning: Cell ${existing.name || existing.id} still has ${occCount} assigned prisoner(s). Transfer or release all prisoners from this cell before removing it.`
       );
       return;
     }
 
     const ok = window.confirm(
-      `Warning: Remove cell "${existing.name || existing.id}"? This will mark the cell as Inactive.`
+      `Remove cell "${existing.name || existing.id}"? This will mark the cell as Inactive.`
     );
     if (!ok) return;
 
@@ -258,9 +275,10 @@ export default function CellForm() {
   }
 
   async function handleConfirmMaintenanceTransfer() {
+    const occCount = existing?.occupants?.length ?? 0;
     if (!validate() || !existing || submitting) return;
     const confirmed = window.confirm(
-      `Finalize temporary transfer of all ${occupantCount} prisoner(s) out of ${existing.name || existing.id} and activate Maintenance mode?`
+      `Finalize temporary transfer of all ${occCount} prisoner(s) out of ${existing.name || existing.id} and activate Maintenance mode?`
     );
     if (!confirmed) return;
 
@@ -275,7 +293,7 @@ export default function CellForm() {
       const updated = await updateCell(existing.id, {
         name: form.name.trim(),
         cellNumber: form.name.trim(),
-        building: form.building,
+        building: activeBuilding,
         block: form.block,
         securityLevel: chosenLevel,
         classification: chosenLevel,
@@ -295,6 +313,8 @@ export default function CellForm() {
     }
   }
 
+  const occupantCount = existing?.occupants?.length ?? 0;
+
   return (
     <div className="e-page">
       <Link to="/employee/cells" className="e-back-link">
@@ -313,6 +333,7 @@ export default function CellForm() {
           </p>
         </div>
       </div>
+
       {bannerError && (
         <div className="e-alert-box is-danger" role="alert">
           <div style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 600 }}>
@@ -347,16 +368,15 @@ export default function CellForm() {
               <select
                 id="buildingSelect"
                 className="e-select"
-                value={form.building}
+                value={activeBuilding}
                 onChange={(e) => {
                   setField("building", e.target.value);
                   setField("block", "");
                 }}
               >
-                <option value="">-- Select Building --</option>
-                {buildings.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
+                {buildingOptions.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
                   </option>
                 ))}
               </select>
@@ -368,12 +388,8 @@ export default function CellForm() {
                 id="blockSelect"
                 className="e-select"
                 value={form.block}
-                disabled={!form.building}
                 onChange={(e) => setField("block", e.target.value)}
               >
-                <option value="">
-                  {form.building ? "-- Select Block --" : "Select a building first"}
-                </option>
                 {availableBlocks.map((bl) => (
                   <option key={bl} value={bl}>
                     {bl}
@@ -408,19 +424,13 @@ export default function CellForm() {
                 <input
                   id="newBlockInput"
                   className="e-input"
-                  placeholder={
-                    form.building
-                      ? `Add block inside ${form.building}`
-                      : "Select a building first"
-                  }
-                  disabled={!form.building}
+                  placeholder={`Add block inside ${activeBuilding}`}
                   value={newBlockName}
                   onChange={(e) => setNewBlockName(e.target.value)}
                 />
                 <button
                   type="button"
                   className="e-btn e-btn-outline"
-                  disabled={!form.building}
                   onClick={handleCreateBlock}
                 >
                   <PlusCircle size={16} /> Add
@@ -453,7 +463,7 @@ export default function CellForm() {
               <input
                 id="cellName"
                 className={`e-input ${errors.name ? "has-err" : ""}`}
-                placeholder="e.g. Cell 101 or Isolation Pod 01"
+                placeholder="e.g. A-101 or Cell 101"
                 value={form.name}
                 onChange={(e) => setField("name", e.target.value)}
               />
@@ -608,6 +618,18 @@ export default function CellForm() {
               Cancel
             </Link>
           </div>
+
+          {isEdit && (
+            <button
+              type="button"
+              className="e-btn e-btn-danger"
+              disabled={submitting}
+              onClick={handleRemoveCell}
+            >
+              <Trash2 size={16} />
+              Remove Cell
+            </button>
+          )}
         </div>
       </form>
     </div>

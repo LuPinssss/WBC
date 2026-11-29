@@ -3,31 +3,50 @@ import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft, Building2, Layers, ChevronRight } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
 import { getTankClass } from "./CellList";
-import { AnimatedNumber, DeltaBadge } from "../home";
+
+function FormatDelta({ value, suffix = "" }) {
+  const num = Number(value || 0);
+  if (!num) return null;
+  const sign = num > 0 ? `+${num}` : `${num}`;
+  return (
+    <span className="e-delta-pill">
+      {sign}
+      {suffix ? ` ${suffix}` : ""}
+    </span>
+  );
+}
 
 export default function CellOccupancy() {
   const { cells, buildings, dailyStats } = usePrisoners();
   const location = useLocation();
 
   const [selectedBuilding, setSelectedBuilding] = useState(
-    () => location.state?.building ?? null
+    () => location.state?.fromOccupancy?.building ?? location.state?.building ?? null
   );
   const [selectedBlock, setSelectedBlock] = useState(
-    () => location.state?.block ?? null
+    () => location.state?.fromOccupancy?.block ?? location.state?.block ?? null
   );
 
-  const regularCells = cells.filter((c) => !c.isTempHolding);
+  const regularCells = Array.isArray(cells)
+    ? cells.filter((c) => !c.isTempHolding && c.status !== "Inactive")
+    : [];
   const activeCells = regularCells.filter((c) => c.status !== "Maintenance");
 
-  const totalCapacity = activeCells.reduce((sum, c) => sum + c.capacity, 0);
-  const totalOccupied = activeCells.reduce((sum, c) => sum + c.occupants.length, 0);
+  const totalCapacity = activeCells.reduce(
+    (sum, c) => sum + (Number(c.capacity) || 0),
+    0
+  );
+  const totalOccupied = activeCells.reduce(
+    (sum, c) => sum + (Array.isArray(c.occupants) ? c.occupants.length : 0),
+    0
+  );
   const totalAvailable = Math.max(0, totalCapacity - totalOccupied);
   const occupancyPct =
     totalCapacity > 0 ? Math.round((totalOccupied / totalCapacity) * 100) : 0;
 
   const buildingNames = Array.from(
     new Set([
-      ...buildings.map((b) => b.name),
+      ...(Array.isArray(buildings) ? buildings.map((b) => b.name) : []),
       ...regularCells.map((c) => c.building || "Unassigned Building"),
     ])
   );
@@ -63,17 +82,15 @@ export default function CellOccupancy() {
       <header className="e-page-head">
         <h1>Cell Occupancy Overview</h1>
         <p>
-          Drill down by Building → Block → Cell to inspect bed availability across your facility layout.
+          Drill down by Building {"->"} Block {"->"} Cell to inspect bed availability across your facility layout.
         </p>
       </header>
 
       <section className="e-summary" style={{ marginBottom: "32px" }}>
         <div className="e-stat">
           <div className="e-stat-top">
-            <div className="e-stat-value">
-              <AnimatedNumber target={totalCapacity} />
-            </div>
-            <DeltaBadge value={dailyStats.cellsDelta} suffix="cells" />
+            <div className="e-stat-value">{totalCapacity}</div>
+            <FormatDelta value={dailyStats?.cellsDelta} suffix="cells" />
           </div>
           <div className="e-stat-label">Total Active Capacity</div>
           <div className="e-stat-note">Excludes cells in maintenance</div>
@@ -81,10 +98,8 @@ export default function CellOccupancy() {
 
         <div className="e-stat">
           <div className="e-stat-top">
-            <div className="e-stat-value">
-              <AnimatedNumber target={totalOccupied} />
-            </div>
-            <DeltaBadge value={dailyStats.occupiedDelta} />
+            <div className="e-stat-value">{totalOccupied}</div>
+            <FormatDelta value={dailyStats?.occupiedDelta} />
           </div>
           <div className="e-stat-label">Occupied Spaces</div>
           <div className="e-stat-note">{occupancyPct}% overall utilization</div>
@@ -92,10 +107,8 @@ export default function CellOccupancy() {
 
         <div className="e-stat">
           <div className="e-stat-top">
-            <div className="e-stat-value">
-              <AnimatedNumber target={totalAvailable} />
-            </div>
-            <DeltaBadge value={dailyStats.availableSpacesDelta} />
+            <div className="e-stat-value">{totalAvailable}</div>
+            <FormatDelta value={dailyStats?.availableSpacesDelta} />
           </div>
           <div className="e-stat-label">Available Spaces</div>
           <div className="e-stat-note">Ready for assignment</div>
@@ -104,10 +117,9 @@ export default function CellOccupancy() {
         <div className="e-stat">
           <div className="e-stat-top">
             <div className="e-stat-value">
-              <AnimatedNumber
-                target={regularCells.filter((c) => c.status === "Maintenance").length}
-              />
+              {regularCells.filter((c) => c.status === "Maintenance").length}
             </div>
+            <FormatDelta value={dailyStats?.maintenanceTransfers} suffix="moved" />
           </div>
           <div className="e-stat-label">Maintenance Cells</div>
           <div className="e-stat-note">Temporarily offline</div>
@@ -143,7 +155,7 @@ export default function CellOccupancy() {
               className={`e-btn ${!selectedBlock ? "e-btn-primary" : "e-btn-outline"}`}
               onClick={() => setSelectedBlock(null)}
             >
-              2. {selectedBuilding} — Blocks ({blocksInSelectedBuilding.length})
+              2. {selectedBuilding} - Blocks ({blocksInSelectedBuilding.length})
             </button>
           </>
         )}
@@ -152,7 +164,7 @@ export default function CellOccupancy() {
           <>
             <ChevronRight size={16} className="e-soft" />
             <span className="e-btn e-btn-primary" style={{ cursor: "default" }}>
-              3. {selectedBlock} — Cells ({cellsInSelectedBlock.length})
+              3. {selectedBlock} - Cells ({cellsInSelectedBlock.length})
             </span>
           </>
         )}
@@ -165,12 +177,16 @@ export default function CellOccupancy() {
             const bCells = regularCells.filter(
               (c) => (c.building || "Unassigned Building") === bName
             );
-            const bCap = bCells
-              .filter((c) => c.status !== "Maintenance")
-              .reduce((s, c) => s + c.capacity, 0);
-            const bOcc = bCells
-              .filter((c) => c.status !== "Maintenance")
-              .reduce((s, c) => s + c.occupants.length, 0);
+            const bActive = bCells.filter((c) => c.status !== "Maintenance");
+            const bCap = bActive.reduce(
+              (s, c) => s + (Number(c.capacity) || 0),
+              0
+            );
+            const bOcc = bActive.reduce(
+              (s, c) =>
+                s + (Array.isArray(c.occupants) ? c.occupants.length : 0),
+              0
+            );
             const blockCount = Array.from(
               new Set([
                 ...(buildings.find((b) => b.name === bName)?.blocks || []),
@@ -183,11 +199,22 @@ export default function CellOccupancy() {
                 type="button"
                 key={bName}
                 className="e-action"
-                style={{ border: "none", textAlign: "left", cursor: "pointer", fontFamily: "inherit" }}
+                style={{
+                  border: "none",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
                 onClick={() => setSelectedBuilding(bName)}
               >
                 <span className="e-action-title">
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                    }}
+                  >
                     <Building2 size={19} />
                     {bName}
                   </span>
@@ -218,23 +245,38 @@ export default function CellOccupancy() {
                   (c.building || "Unassigned Building") === selectedBuilding &&
                   (c.block || "Unassigned Block") === blName
               );
-              const blCap = blCells
-                .filter((c) => c.status !== "Maintenance")
-                .reduce((s, c) => s + c.capacity, 0);
-              const blOcc = blCells
-                .filter((c) => c.status !== "Maintenance")
-                .reduce((s, c) => s + c.occupants.length, 0);
+              const blActive = blCells.filter((c) => c.status !== "Maintenance");
+              const blCap = blActive.reduce(
+                (s, c) => s + (Number(c.capacity) || 0),
+                0
+              );
+              const blOcc = blActive.reduce(
+                (s, c) =>
+                  s + (Array.isArray(c.occupants) ? c.occupants.length : 0),
+                0
+              );
 
               return (
                 <button
                   type="button"
                   key={blName}
                   className="e-action"
-                  style={{ border: "none", textAlign: "left", cursor: "pointer", fontFamily: "inherit" }}
+                  style={{
+                    border: "none",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
                   onClick={() => setSelectedBlock(blName)}
                 >
                   <span className="e-action-title">
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "8px",
+                      }}
+                    >
                       <Layers size={19} />
                       {blName}
                     </span>
@@ -258,17 +300,24 @@ export default function CellOccupancy() {
       {selectedBuilding && selectedBlock && (
         <section className="e-card">
           <h2>
-            {selectedBuilding} → {selectedBlock}
+            {selectedBuilding} {"->"} {selectedBlock}
           </h2>
           {cellsInSelectedBlock.length === 0 ? (
             <p className="e-empty">No cells placed in this block yet.</p>
           ) : (
             <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
               {cellsInSelectedBlock.map((c) => {
+                const occCount = Array.isArray(c.occupants)
+                  ? c.occupants.length
+                  : 0;
+                const capCount = Number(c.capacity) || 0;
                 const pct =
-                  c.capacity > 0
-                    ? Math.min(100, Math.round((c.occupants.length / c.capacity) * 100))
+                  capCount > 0
+                    ? Math.min(100, Math.round((occCount / capCount) * 100))
                     : 0;
+                const secLabel =
+                  c.securityLevel || c.classification || "Medium";
+
                 return (
                   <Link
                     key={c.id}
@@ -301,14 +350,14 @@ export default function CellOccupancy() {
                       <span className="e-cell-tank-label">
                         {c.status === "Maintenance"
                           ? "MAINT"
-                          : `${c.occupants.length}/${c.capacity}`}
+                          : `${occCount}/${capCount}`}
                       </span>
                     </div>
                     <div>
                       <div style={{ fontWeight: 600 }}>{c.id}</div>
                       <div style={{ fontSize: "14px" }}>{c.name}</div>
                       <div className="e-soft" style={{ fontSize: "12px" }}>
-                        {c.classification} • {c.status}
+                        {secLabel} • {c.status}
                       </div>
                     </div>
                   </Link>

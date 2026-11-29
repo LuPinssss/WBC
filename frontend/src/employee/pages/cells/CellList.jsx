@@ -16,6 +16,7 @@ import { AnimatedNumber, DeltaBadge } from "../home";
 
 const PAGE_SIZE = 8;
 const CELL_STATE_KEY = "wbc_cell_list_state";
+const STARTER_BUILDING = "Main Building";
 
 function readSavedState() {
   try {
@@ -72,16 +73,19 @@ export default function CellList() {
   );
 
   const buildingOptions = useMemo(() => {
-    const set = new Set(buildings.map((b) => b.name));
+    const set = new Set([STARTER_BUILDING, ...buildings.map((b) => b.name).filter(Boolean)]);
     cells.forEach((c) => {
       if (c.building) set.add(c.building);
     });
-    return Array.from(set);
+    const list = Array.from(set);
+    return [STARTER_BUILDING, ...list.filter((b) => b !== STARTER_BUILDING)];
   }, [buildings, cells]);
 
   const blockOptions = useMemo(() => {
     const set = new Set();
-    buildings.forEach((b) => b.blocks.forEach((bl) => set.add(bl)));
+    buildings.forEach((b) => b.blocks.forEach((bl) => {
+      if (bl) set.add(bl);
+    }));
     cells.forEach((c) => {
       if (c.block) set.add(c.block);
     });
@@ -92,21 +96,24 @@ export default function CellList() {
     const q = query.trim().toLowerCase();
     return cells.filter((c) => {
       const occ = Array.isArray(c.occupants) ? c.occupants.length : 0;
+      const cellBuilding = c.building || STARTER_BUILDING;
+      const cellBlock = c.block || "";
+
       const matchesQuery =
         !q ||
         String(c.id).toLowerCase().includes(q) ||
         String(c.displayId || "").toLowerCase().includes(q) ||
         String(c.name || "").toLowerCase().includes(q) ||
-        (c.building || "").toLowerCase().includes(q) ||
-        (c.block || "").toLowerCase().includes(q) ||
+        cellBuilding.toLowerCase().includes(q) ||
+        cellBlock.toLowerCase().includes(q) ||
         String(c.classification || "").toLowerCase().includes(q) ||
         String(c.status || "").toLowerCase().includes(q);
 
       const matchesId = cellIdFilter === "All" || String(c.id) === String(cellIdFilter);
       const matchesBuilding =
-        buildingFilter === "All" || (c.building || "Unassigned") === buildingFilter;
+        buildingFilter === "All" || cellBuilding === buildingFilter;
       const matchesBlock =
-        blockFilter === "All" || (c.block || "Unassigned") === blockFilter;
+        blockFilter === "All" || cellBlock === blockFilter;
       const matchesClass =
         classFilter === "All" ||
         (classFilter === "High"
@@ -243,7 +250,6 @@ export default function CellList() {
         </div>
       </div>
 
-      {/* Top Row: Search + Stats Popup Button + Add New Cell */}
       <div className="e-toolbar">
         <div className="e-search-box">
           <Search size={17} aria-hidden="true" />
@@ -279,7 +285,6 @@ export default function CellList() {
         </Link>
       </div>
 
-      {/* Filter Row */}
       <div className="e-toolbar">
         <select
           className="e-select"
@@ -308,7 +313,6 @@ export default function CellList() {
           }}
         >
           <option value="All">All Buildings</option>
-          <option value="Unassigned">No Building Set</option>
           {buildingOptions.map((b) => (
             <option key={b} value={b}>
               {b}
@@ -326,7 +330,6 @@ export default function CellList() {
           }}
         >
           <option value="All">All Blocks</option>
-          <option value="Unassigned">No Block Set</option>
           {blockOptions.map((bl) => (
             <option key={bl} value={bl}>
               {bl}
@@ -380,7 +383,6 @@ export default function CellList() {
         </select>
       </div>
 
-      {/* Data Table */}
       <div className="e-table-wrap">
         <table className="e-table">
           <thead>
@@ -452,7 +454,7 @@ export default function CellList() {
                       </div>
                     </td>
                     <td>{c.block || <span className="e-soft">—</span>}</td>
-                    <td>{c.building || <span className="e-soft">—</span>}</td>
+                    <td>{c.building || STARTER_BUILDING}</td>
                     <td>
                       <span className={classBadgeClass(c.classification)}>
                         {c.classification}
@@ -489,7 +491,6 @@ export default function CellList() {
         </table>
       </div>
 
-      {/* Pagination */}
       <div className="e-pagination">
         <span>
           Showing {filtered.length === 0 ? 0 : startIndex + 1}–
@@ -515,7 +516,6 @@ export default function CellList() {
         </div>
       </div>
 
-      {/* Quick View Popup Modal */}
       {quickCell && (
         <div className="e-modal-backdrop" onClick={() => setQuickCellId(null)}>
           <div
@@ -530,7 +530,8 @@ export default function CellList() {
                 <h2>{quickCell.name}</h2>
                 <p className="e-soft" style={{ margin: "2px 0 0" }}>
                   Cell ID: <strong>{quickCell.displayId || quickCell.id}</strong> •{" "}
-                  {quickCell.building || "No Building"} / {quickCell.block || "No Block"}
+                  {quickCell.building || STARTER_BUILDING}
+                  {quickCell.block ? ` / ${quickCell.block}` : ""}
                 </p>
               </div>
               <button
@@ -620,7 +621,7 @@ export default function CellList() {
                 {quickCell.maintenanceStart && (
                   <div className="e-soft" style={{ marginTop: "4px" }}>
                     Maintenance: {quickCell.maintenanceStart}
-                    {quickCell.maintenanceEnd ? ` → ${quickCell.maintenanceEnd}` : ""}
+                    {quickCell.maintenanceEnd ? ` -> ${quickCell.maintenanceEnd}` : ""}
                   </div>
                 )}
               </div>
@@ -676,7 +677,6 @@ export default function CellList() {
         </div>
       )}
 
-      {/* Cell Trends / Mini Statistics Modal with Animated Numbers & +/- Deltas */}
       {showStatsModal && (
         <div
           className="e-modal-backdrop"

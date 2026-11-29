@@ -13,6 +13,8 @@ using WBC.api.Mapping;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
 
+using WBC.api.Services.AI;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Allow any origin/port/device during development
@@ -189,6 +191,10 @@ builder.Services.AddSwaggerGen(options =>
         }
     });
 });
+
+builder.Services.AddScoped<CellEligibilityAndFallbackService>();
+builder.Services.AddHttpClient<GeminiCellRankerService>();
+builder.Services.AddSingleton<MongoAiRepository>();
 
 var app = builder.Build();
 

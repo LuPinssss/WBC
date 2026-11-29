@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { apiRequest, getAuthSession } from "./apiClient";
 
 const PrisonerContext = createContext(null);
@@ -18,6 +18,26 @@ const EMPTY_DAILY_STATS = {
 const ALLOWED_UI_STATUSES = ["Active", "Inactive", "Isolation", "Medical"];
 
 let caseSeq = 100;
+
+async function fetchAllPages(path, pageSize = 200, concurrency = 5) {
+  const sep = path.includes("?") ? "&" : "?";
+  const all = [];
+  for (let start = 1; start < 400; start += concurrency) {
+    const pages = await Promise.all(
+      Array.from({ length: concurrency }, (_, i) =>
+        apiRequest(`${path}${sep}page=${start + i}&pageSize=${pageSize}`)
+      )
+    );
+    let done = false;
+    for (const res of pages) {
+      const rows = Array.isArray(res.data) ? res.data : [];
+      all.push(...rows);
+      if (rows.length < pageSize) done = true;
+    }
+    if (done) break;
+  }
+  return { data: all };
+}
 
 export function formatDisplayId(prefix, id, dateLike) {
   const num = Number(id);
@@ -44,17 +64,20 @@ export function getNextCaseNumber(existingPrisoners = [], sentences = []) {
   return `CR-${year}-${String(nextNum).padStart(4, "0")}`;
 }
 
+function normalizeSecurityTier(level) {
+  const v = String(level ?? "").trim().toLowerCase();
+  if (v === "high" || v === "maximum") return "High";
+  if (v === "minimum") return "Minimum";
+  return "Medium";
+}
+
 export function isClassificationCompatible(prisonerClass, cellClass) {
   if (!prisonerClass || !cellClass) return true;
-  const pHigh = prisonerClass === "Maximum" || prisonerClass === "High";
-  const cHigh = cellClass === "Maximum" || cellClass === "High";
-  return pHigh === cHigh;
+  return normalizeSecurityTier(prisonerClass) === normalizeSecurityTier(cellClass);
 }
 
 function toBackendSecurityLevel(level) {
-  if (level === "Maximum" || level === "High") return "High";
-  if (level === "Minimum") return "Minimum";
-  return "Medium";
+  return normalizeSecurityTier(level);
 }
 
 function splitSentenceDuration(rawYears) {
@@ -161,10 +184,10 @@ function normalizePrisoner(raw, activeAssignments = [], activeRestrictions = [],
   };
 }
 
-function normalizeCell(raw, allAssignments = []) {
+function normalizeCell(raw, activeAssignments = []) {
   const numericId = Number(raw.cellID ?? raw.CellID ?? raw.id);
   const cellId = Number.isFinite(numericId) && numericId > 0 ? numericId : raw.id;
-  const activeOccupants = allAssignments
+  const activeOccupants = activeAssignments
     .filter((a) => Number(a.cellID) === Number(cellId) && !a.releasedAt)
     .map((a) => Number(a.prisonerID));
   const secLevel = raw.securityLevel ?? raw.SecurityLevel ?? raw.classification ?? "Medium";
@@ -293,6 +316,23 @@ function mergeBuildingsList(prevBuildings = [], normCells = []) {
   return ordered;
 }
 
+function normalizeRecommendationItem(raw) {
+  const cellId = Number(raw.cellId ?? raw.CellID ?? raw.cellID);
+  return {
+    cellId,
+    cellNumber: raw.cellNumber ?? raw.CellNumber ?? "",
+    building: raw.building ?? raw.Building ?? DEFAULT_BUILDING,
+    block: raw.block ?? raw.Block ?? "General",
+    score: Number(raw.score ?? raw.Score ?? 0),
+    reasons: Array.isArray(raw.reasons ?? raw.Reasons)
+      ? (raw.reasons ?? raw.Reasons).filter(Boolean)
+      : [],
+    warnings: Array.isArray(raw.warnings ?? raw.Warnings)
+      ? (raw.warnings ?? raw.Warnings).filter(Boolean)
+      : [],
+  };
+}
+
 export function PrisonerProvider({ children }) {
   const session = getAuthSession();
   const currentOfficer =
@@ -309,11 +349,26 @@ export function PrisonerProvider({ children }) {
   const [assignments, setAssignments] = useState([]);
   const [restrictions, setRestrictions] = useState([]);
   const [buildings, setBuildings] = useState([{ name: DEFAULT_BUILDING, blocks: [] }]);
-  const [cellHistory, setCellHistory] = useState({});
+  const [dbHistory, setDbHistory] = useState({});
+  const [liveHistory, setLiveHistory] = useState({});
   const [dailyStats, setDailyStats] = useState(EMPTY_DAILY_STATS);
   const [activityLog, setActivityLog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const cellHistory = useMemo(() => {
+    const merged = {};
+    const keys = new Set([
+      ...Object.keys(dbHistory || {}),
+      ...Object.keys(liveHistory || {}),
+    ]);
+    for (const key of keys) {
+      const sessionRows = Array.isArray(liveHistory[key]) ? liveHistory[key] : [];
+      const persistedRows = Array.isArray(dbHistory[key]) ? dbHistory[key] : [];
+      merged[key] = [...sessionRows, ...persistedRows];
+    }
+    return merged;
+  }, [dbHistory, liveHistory]);
 
   const logActivity = useCallback(
     (type, message) => {
@@ -341,20 +396,49 @@ export function PrisonerProvider({ children }) {
       const [pRes, cRes, aRes, rRes, sRes] = await Promise.all([
         apiRequest("/api/prisoners"),
         apiRequest("/api/cells"),
-        apiRequest("/api/cellassignments?active=true&page=1&pageSize=200"),
-        apiRequest("/api/separationrestrictions?page=1&pageSize=200"),
+        fetchAllPages("/api/cellassignments"),
+        fetchAllPages("/api/separationrestrictions"),
         apiRequest("/api/prisonersentences").catch(() => ({ data: [] })),
       ]);
 
       const normAssignments = (Array.isArray(aRes.data) ? aRes.data : []).map(normalizeAssignment);
+      const activeAssignments = normAssignments.filter((a) => !a.releasedAt);
       const normRestrictions = (Array.isArray(rRes.data) ? rRes.data : []).map(normalizeRestriction);
       const normSentences = (Array.isArray(sRes.data) ? sRes.data : []).map(normalizeSentence);
       const normCells = (Array.isArray(cRes.data) ? cRes.data : [])
-        .map((c) => normalizeCell(c, normAssignments))
+        .map((c) => normalizeCell(c, activeAssignments))
         .filter((c) => c.status !== "Inactive");
       const normPrisoners = (Array.isArray(pRes.data) ? pRes.data : []).map((p) =>
-        normalizePrisoner(p, normAssignments, normRestrictions, normSentences)
+        normalizePrisoner(p, activeAssignments, normRestrictions, normSentences)
       );
+
+      const nextDbHistory = {};
+      const sortedAssignments = [...normAssignments].sort(
+        (a, b) => Number(b.assignmentID) - Number(a.assignmentID)
+      );
+      for (const a of sortedAssignments) {
+        const pid = Number(a.prisonerID);
+        if (!pid) continue;
+        if (!nextDbHistory[pid]) nextDbHistory[pid] = [];
+
+        if (a.releasedAt) {
+          nextDbHistory[pid].push({
+            id: `DB-REL-${a.assignmentID}`,
+            date: String(a.releasedAt).slice(0, 10),
+            cell: formatDisplayId("C", a.cellID),
+            action: `Released from ${formatDisplayId("C", a.cellID)}${a.remarks ? ` (${a.remarks})` : ""}`,
+            officer: currentOfficer,
+          });
+        }
+
+        nextDbHistory[pid].push({
+          id: `DB-ASG-${a.assignmentID}`,
+          date: a.assignedAt ? String(a.assignedAt).slice(0, 10) : "—",
+          cell: formatDisplayId("C", a.cellID),
+          action: a.remarks || `Assigned to ${formatDisplayId("C", a.cellID)}`,
+          officer: currentOfficer,
+        });
+      }
 
       setBuildings((prev) => mergeBuildingsList(prev, normCells));
       setAssignments(normAssignments);
@@ -362,12 +446,13 @@ export function PrisonerProvider({ children }) {
       setSentences(normSentences);
       setCells(normCells);
       setPrisoners(normPrisoners);
+      setDbHistory(nextDbHistory);
     } catch (err) {
       setError(err.message || "Failed to load data from backend API.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [currentOfficer]);
 
   useEffect(() => {
     refreshAll();
@@ -399,13 +484,28 @@ export function PrisonerProvider({ children }) {
     return { ok: true };
   }
 
-  function getActiveRestrictionsForPrisoner(prisonerId) {
-    const targetId = Number(prisonerId);
-    return restrictions.filter(
-      (r) =>
-        r.status === "Active" &&
-        (Number(r.prisonerA) === targetId || Number(r.prisonerB) === targetId)
+  const getActiveRestrictionsForPrisoner = useCallback(
+    (prisonerId) => {
+      const targetId = Number(prisonerId);
+      return restrictions.filter(
+        (r) =>
+          (r.status === "Active" || r.isActive !== false) &&
+          (Number(r.prisonerA) === targetId || Number(r.prisonerB) === targetId)
+      );
+    },
+    [restrictions]
+  );
+
+  function hasRestrictionWithOccupants(prisonerId, occupantIds = []) {
+    const pId = Number(prisonerId);
+    const activeRules = getActiveRestrictionsForPrisoner(pId);
+    if (activeRules.length === 0) return false;
+    const restrictedIds = new Set(
+      activeRules.map((r) =>
+        Number(r.prisonerA) === pId ? Number(r.prisonerB) : Number(r.prisonerA)
+      )
     );
+    return occupantIds.some((occId) => Number(occId) !== pId && restrictedIds.has(Number(occId)));
   }
 
   async function addSentence(dto) {
@@ -779,7 +879,7 @@ export function PrisonerProvider({ children }) {
           Remarks: remarks || null,
         }),
       });
-      setCellHistory((prev) => ({
+      setLiveHistory((prev) => ({
         ...prev,
         [pId]: [
           {
@@ -830,13 +930,13 @@ export function PrisonerProvider({ children }) {
 
   async function removePrisonerFromCell(prisonerId, reason = "Removed from cell") {
     const pId = Number(prisonerId);
-    const active = assignments.find((a) => a.prisonerID === pId && !a.releasedAt);
+    const active = assignments.find((a) => Number(a.prisonerID) === pId && !a.releasedAt);
     if (!active) {
       return { ok: false, error: "No active cell assignment found for this prisoner." };
     }
     const res = await releaseAssignment(active.assignmentID, reason);
     if (res.ok) {
-      setCellHistory((prev) => ({
+      setLiveHistory((prev) => ({
         ...prev,
         [pId]: [
           {
@@ -853,19 +953,299 @@ export function PrisonerProvider({ children }) {
     return res;
   }
 
-  async function movePrisonerToCell(prisonerId, targetCellId, reason = "Relocated") {
+  async function movePrisonerToCell(
+    prisonerId,
+    targetCellId,
+    reason = "Relocated",
+    forceTransfer = false
+  ) {
     const pId = Number(prisonerId);
-    const current = assignments.find((a) => a.prisonerID === pId && !a.releasedAt);
-    if (current) {
-      const rel = await releaseAssignment(current.assignmentID, reason);
-      if (!rel.ok) return rel;
+    const cId = Number(targetCellId);
+    const current = assignments.find((a) => Number(a.prisonerID) === pId && !a.releasedAt);
+
+    if (!current && !forceTransfer) {
+      return assignPrisonerToCell(pId, cId, reason);
     }
-    return assignPrisonerToCell(pId, targetCellId, reason);
+
+    const fromLabel = current ? formatDisplayId("C", current.cellID) : "previous cell";
+
+    try {
+      const { data } = await apiRequest("/api/cellassignments/transfer", {
+        method: "POST",
+        body: JSON.stringify({
+          PrisonerID: pId,
+          TargetCellID: cId,
+          Remarks: reason || "Transferred",
+        }),
+      });
+
+      const today = new Date().toISOString().slice(0, 10);
+      setLiveHistory((prev) => ({
+        ...prev,
+        [pId]: [
+          {
+            id: `HIST-${Date.now()}-IN`,
+            date: today,
+            cell: formatDisplayId("C", cId),
+            action: `${reason || "Transferred"} (from ${fromLabel} to ${formatDisplayId("C", cId)})`,
+            officer: currentOfficer,
+          },
+          {
+            id: `HIST-${Date.now()}-OUT`,
+            date: today,
+            cell: fromLabel,
+            action: `Released on transfer to ${formatDisplayId("C", cId)} (${reason || "Relocated"})`,
+            officer: currentOfficer,
+          },
+          ...(prev[pId] || []),
+        ],
+      }));
+
+      await refreshAll();
+      logActivity(
+        "Cell Assignment",
+        `Transferred ${formatDisplayId("P", pId)} from ${fromLabel} to ${formatDisplayId("C", cId)}`
+      );
+      return { ok: true, data };
+    } catch (err) {
+      if (/does not currently have an active/i.test(String(err?.message || ""))) {
+        return assignPrisonerToCell(pId, cId, reason);
+      }
+      return { ok: false, error: err.message };
+    }
+  }
+
+  const getCellRecommendations = useCallback(
+    async (prisonerId) => {
+      const pId = Number(prisonerId);
+      if (!Number.isFinite(pId) || pId <= 0) {
+        return {
+          ok: false,
+          error: "Valid prisoner ID is required.",
+          recommendationId: null,
+          source: "RuleFallback",
+          fallbackReason: null,
+          recommendations: [],
+        };
+      }
+
+      try {
+        const { data } = await apiRequest(
+          `/api/cellassignments/recommendations?prisonerId=${pId}`
+        );
+        const rawList = Array.isArray(data?.recommendations ?? data?.Recommendations)
+          ? data.recommendations ?? data.Recommendations
+          : [];
+        const list = rawList
+          .map(normalizeRecommendationItem)
+          .filter((item) => Number.isFinite(item.cellId) && item.cellId > 0);
+
+        return {
+          ok: true,
+          recommendationId: data?.recommendationId ?? data?.RecommendationId ?? null,
+          source: data?.source ?? data?.Source ?? "Gemini",
+          fallbackReason: data?.fallbackReason ?? data?.FallbackReason ?? null,
+          recommendations: list,
+        };
+      } catch (err) {
+        const prisoner = prisoners.find(
+          (p) => Number(p.id) === pId || Number(p.prisonerID) === pId
+        );
+        const activeRules = getActiveRestrictionsForPrisoner(pId);
+        const blockedPrisonerIds = new Set(
+          activeRules.map((r) =>
+            Number(r.prisonerA) === pId ? Number(r.prisonerB) : Number(r.prisonerA)
+          )
+        );
+        const preferSingle =
+          activeRules.length > 0 ||
+          prisoner?.classification === "High" ||
+          prisoner?.classification === "Maximum";
+
+        const fallbackList = cells
+          .filter((c) => {
+            if (c.isTempHolding) return false;
+            if (prisoner?.currentCell && Number(prisoner.currentCell) === Number(c.id)) return false;
+            const st = String(c.status || "").toLowerCase();
+            if (st === "inactive" || st === "maintenance") return false;
+            if (!c.capacity || c.occupants.length >= c.capacity) return false;
+            if (
+              prisoner?.classification &&
+              !isClassificationCompatible(prisoner.classification, c.classification)
+            ) {
+              return false;
+            }
+            if (
+              c.occupants.some(
+                (occId) => Number(occId) !== pId && blockedPrisonerIds.has(Number(occId))
+              )
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((c) => {
+            const freeBeds = c.capacity - c.occupants.length;
+            let score = 60 + (c.occupants.length === 0 ? 20 : Math.min(15, freeBeds * 5));
+            const reasons = ["Local rule match: security & zero separation conflicts"];
+            const warnings = [];
+            if (c.occupants.length === 0) {
+              reasons.push("Empty cell (0 active occupants)");
+            } else {
+              reasons.push(`${freeBeds} of ${c.capacity} bed(s) available`);
+            }
+            if (preferSingle && c.capacity === 1) {
+              score += 15;
+              reasons.push("Single-capacity cell fits custody/separation profile");
+            }
+            return {
+              cellId: Number(c.id),
+              cellNumber: c.cellNumber || c.name,
+              building: c.building || DEFAULT_BUILDING,
+              block: c.block || "General",
+              score: Math.min(99, score),
+              reasons,
+              warnings,
+            };
+          })
+          .sort((a, b) => b.score - a.score || a.cellId - b.cellId);
+
+        return {
+          ok: true,
+          recommendationId: null,
+          source: "RuleFallback",
+          fallbackReason: err?.message || "Used local rule fallback",
+          recommendations: fallbackList,
+        };
+      }
+    },
+    [prisoners, cells, getActiveRestrictionsForPrisoner]
+  );
+
+  const recordRecommendationOutcome = useCallback(
+    async ({ recommendationId, prisonerId, chosenCellId = null, outcome, notes = "" }) => {
+      if (!recommendationId || !outcome) return { ok: false };
+      try {
+        await apiRequest("/api/cellassignments/recommendations/outcome", {
+          method: "POST",
+          body: JSON.stringify({
+            RecommendationId: String(recommendationId),
+            PrisonerID: Number(prisonerId),
+            ChosenCellID: chosenCellId != null ? Number(chosenCellId) : null,
+            Outcome: String(outcome),
+            Notes: notes ? String(notes).trim() : null,
+          }),
+        });
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
+    },
+    []
+  );
+
+  async function submitCellAssignment({
+    prisonerId,
+    toCellId,
+    reason = "",
+    recommendationId = null,
+    recommendedCellIds = [],
+  }) {
+    const pId = Number(prisonerId);
+    const cId = Number(toCellId);
+    const trimmedReason = String(reason || "").trim();
+
+    if (!Number.isFinite(pId) || pId <= 0) {
+      return { ok: false, error: "Select a valid prisoner first." };
+    }
+    if (!Number.isFinite(cId) || cId <= 0) {
+      return { ok: false, error: "Select a valid destination cell." };
+    }
+    if (!trimmedReason) {
+      return { ok: false, error: "Provide an assignment or transfer reason." };
+    }
+
+    const targetPrisoner = prisoners.find(
+      (p) => Number(p.id) === pId || Number(p.prisonerID) === pId
+    );
+    const targetCell = cells.find((c) => Number(c.id) === cId);
+
+    if (targetPrisoner && targetCell) {
+      if (targetPrisoner.currentCell && Number(targetPrisoner.currentCell) === cId) {
+        return { ok: false, error: "Prisoner is already in this cell." };
+      }
+      if (!isClassificationCompatible(targetPrisoner.classification, targetCell.classification)) {
+        return {
+          ok: false,
+          error: "Prisoner security classification does not match the target cell security level.",
+        };
+      }
+      if (hasRestrictionWithOccupants(pId, targetCell.occupants || [])) {
+        return {
+          ok: false,
+          error:
+            "Prisoner cannot share the same cell with an inmate they have an active separation restriction with.",
+        };
+      }
+    }
+
+    const isTransfer = Boolean(targetPrisoner?.currentCell);
+    const actionLabel = isTransfer
+      ? `Transfer (${trimmedReason})`
+      : `Assigned (${trimmedReason})`;
+
+    let didTransfer = isTransfer;
+    let res = isTransfer
+      ? await movePrisonerToCell(pId, cId, actionLabel)
+      : await assignPrisonerToCell(pId, cId, actionLabel);
+
+    if (!res.ok && !isTransfer && /already has an active/i.test(String(res.error || ""))) {
+      didTransfer = true;
+      res = await movePrisonerToCell(pId, cId, `Transfer (${trimmedReason})`, true);
+    }
+
+    if (!res.ok) {
+      if (recommendationId) {
+        await recordRecommendationOutcome({
+          recommendationId,
+          prisonerId: pId,
+          chosenCellId: cId,
+          outcome: "Rejected",
+          notes: res.error,
+        });
+      }
+      return res;
+    }
+
+    if (recommendationId) {
+      const isRecommended = recommendedCellIds.map(Number).includes(cId);
+      await recordRecommendationOutcome({
+        recommendationId,
+        prisonerId: pId,
+        chosenCellId: cId,
+        outcome: isRecommended ? "Accepted" : "Overridden",
+        notes: trimmedReason,
+      });
+    }
+
+    return {
+      ok: true,
+      record: {
+        id:
+          res.data?.assignmentID ??
+          res.data?.AssignmentID ??
+          `ASG-${Date.now()}`,
+        prisonerId: pId,
+        toCellId: cId,
+        type: didTransfer ? "Transfer" : "New",
+        reason: trimmedReason,
+      },
+    };
   }
 
   async function transferAllForMaintenance(cellId) {
     const cId = Number(cellId);
-    const activeInCell = assignments.filter((a) => a.cellID === cId && !a.releasedAt);
+    const activeInCell = assignments.filter((a) => Number(a.cellID) === cId && !a.releasedAt);
     for (const a of activeInCell) {
       const rel = await releaseAssignment(a.assignmentID, "Temporary maintenance transfer");
       if (!rel.ok) return rel;
@@ -939,7 +1319,7 @@ export function PrisonerProvider({ children }) {
         method: "DELETE",
       });
       await refreshAll();
-      setDailyStats((s) => ({ ...s, restrictionsDelta: s.restrictionsDelta - 1 }));
+      setDailyStats((s) => ({ ...s, restrictionsDelta: -1 }));
       logActivity("Restriction", `Deactivated restriction ${formatDisplayId("SR", rId)}`);
       return { ok: true };
     } catch (err) {
@@ -979,6 +1359,9 @@ export function PrisonerProvider({ children }) {
         releaseAssignment,
         removePrisonerFromCell,
         movePrisonerToCell,
+        getCellRecommendations,
+        recordRecommendationOutcome,
+        submitCellAssignment,
         transferAllForMaintenance,
         bringBackMaintenancePrisoners,
         addRestriction,

@@ -1,23 +1,29 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Search } from "lucide-react";
-import { usePrisoners } from "../../data/PrisonerContext";
+import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
 
 export default function AssignmentHistory() {
-  const { prisoners, assignments, cellHistory } = usePrisoners();
+  const { prisoners, assignments, cellHistory, currentOfficer } = usePrisoners();
   const [selectedPrisonerId, setSelectedPrisonerId] = useState("ALL");
   const [search, setSearch] = useState("");
 
   const allTimelineRows = useMemo(() => {
     const rows = [];
     Object.entries(cellHistory).forEach(([pid, entries]) => {
-      if (selectedPrisonerId !== "ALL" && pid !== selectedPrisonerId) return;
-      const p = prisoners.find((item) => item.id === pid);
-      const name = p ? `${p.firstName} ${p.lastName}` : pid;
-      entries.forEach((entry) => {
+      const numPid = Number(pid);
+      if (selectedPrisonerId !== "ALL" && numPid !== Number(selectedPrisonerId)) return;
+      const p = prisoners.find(
+        (item) => Number(item.id) === numPid || Number(item.prisonerID) === numPid
+      );
+      const name = p ? `${p.firstName} ${p.lastName}` : formatDisplayId("P", numPid);
+      const code = p?.displayId || formatDisplayId("P", numPid);
+
+      (entries || []).forEach((entry) => {
         rows.push({
           ...entry,
-          prisonerId: pid,
+          prisonerId: numPid,
+          prisonerCode: code,
           prisonerName: name,
         });
       });
@@ -28,14 +34,32 @@ export default function AssignmentHistory() {
       .filter((r) => {
         if (!q) return true;
         return (
-          r.prisonerId.toLowerCase().includes(q) ||
-          r.prisonerName.toLowerCase().includes(q) ||
-          r.cell.toLowerCase().includes(q) ||
-          r.action.toLowerCase().includes(q)
+          String(r.prisonerCode).toLowerCase().includes(q) ||
+          String(r.prisonerId).toLowerCase().includes(q) ||
+          String(r.prisonerName).toLowerCase().includes(q) ||
+          String(r.cell).toLowerCase().includes(q) ||
+          String(r.action).toLowerCase().includes(q)
         );
       })
       .reverse();
   }, [cellHistory, prisoners, selectedPrisonerId, search]);
+
+  const filteredAssignments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return assignments.filter((a) => {
+      const numPid = Number(a.prisonerID);
+      if (selectedPrisonerId !== "ALL" && numPid !== Number(selectedPrisonerId)) return false;
+      if (!q) return true;
+      const p = prisoners.find(
+        (item) => Number(item.id) === numPid || Number(item.prisonerID) === numPid
+      );
+      const pLabel = p ? `${p.displayId || p.id} ${p.firstName} ${p.lastName}` : `p-${numPid}`;
+      const cLabel = formatDisplayId("C", a.cellID);
+      return `${pLabel} ${cLabel} ${a.remarks || ""} ${a.releasedAt ? "released" : "active"}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [assignments, prisoners, selectedPrisonerId, search]);
 
   return (
     <div className="e-page">
@@ -47,7 +71,7 @@ export default function AssignmentHistory() {
         <div>
           <h1>Assignment & Housing History</h1>
           <p>
-            Complete audit trail of cell placements, transfers, maintenance relocations, and approval decisions.
+            Audit trail of cell placements, transfers, maintenance relocations, and housing updates.
           </p>
         </div>
       </div>
@@ -73,7 +97,7 @@ export default function AssignmentHistory() {
           <option value="ALL">All Prisoners ({prisoners.length})</option>
           {prisoners.map((p) => (
             <option key={p.id} value={p.id}>
-              {p.id} — {p.firstName} {p.lastName}
+              {p.displayId || p.id} — {p.firstName} {p.lastName}
             </option>
           ))}
         </select>
@@ -102,7 +126,7 @@ export default function AssignmentHistory() {
                   >
                     {row.prisonerName}
                   </Link>{" "}
-                  <span className="e-soft">({row.prisonerId})</span>
+                  <span className="e-soft">({row.prisonerCode})</span>
                 </td>
                 <td>
                   <strong>{row.cell}</strong>
@@ -115,32 +139,50 @@ export default function AssignmentHistory() {
         </table>
       </div>
 
-      <h2>Assignment Requests & Decisions ({assignments.length})</h2>
+      <h2>Assignment Records ({filteredAssignments.length})</h2>
       <div className="e-table-wrap">
         <table className="e-table">
           <thead>
             <tr>
-              <th>Request ID</th>
+              <th>Assignment ID</th>
               <th>Prisoner</th>
               <th>Type</th>
               <th>Destination</th>
+              <th>Notes / Recommendation</th>
               <th>Status</th>
-              <th>Decided By</th>
+              <th>Recorded By</th>
             </tr>
           </thead>
           <tbody>
-            {assignments.map((a) => (
-              <tr key={a.id}>
-                <td>
-                  <strong>{a.id}</strong>
-                </td>
-                <td>{a.prisonerId}</td>
-                <td>{a.type}</td>
-                <td>{a.toCellId}</td>
-                <td>{a.status}</td>
-                <td>{a.decidedBy || "Awaiting Approver"}</td>
-              </tr>
-            ))}
+            {filteredAssignments.map((a) => {
+              const p = prisoners.find(
+                (item) =>
+                  Number(item.id) === Number(a.prisonerID) ||
+                  Number(item.prisonerID) === Number(a.prisonerID)
+              );
+              const isActive = !a.releasedAt;
+              return (
+                <tr key={a.id}>
+                  <td>
+                    <strong>{formatDisplayId("ASG", a.assignmentID, a.assignedAt)}</strong>
+                  </td>
+                  <td>
+                    {p
+                      ? `${p.displayId || p.id} — ${p.firstName} ${p.lastName}`
+                      : formatDisplayId("P", a.prisonerID)}
+                  </td>
+                  <td>
+                    {String(a.remarks || "").toLowerCase().includes("transfer")
+                      ? "Transfer"
+                      : "New"}
+                  </td>
+                  <td>{formatDisplayId("C", a.cellID)}</td>
+                  <td>{a.remarks || "—"}</td>
+                  <td>{isActive ? "Active" : "Released"}</td>
+                  <td>{currentOfficer}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

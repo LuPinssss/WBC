@@ -13,49 +13,77 @@ import {
   Layers,
   ChevronRight,
 } from "lucide-react";
-import { usePrisoners } from "../../data/PrisonerContext";
+import {
+  usePrisoners,
+  formatDisplayId,
+  isClassificationCompatible,
+} from "../../data/PrisonerContext";
 
-export default function AssignmentForm() {
+function sourceBadgeClass(source) {
+  if (source === "Gemini") return "e-badge e-badge-success";
+  if (source === "Cache") return "e-badge e-badge-info";
+  return "e-badge e-badge-neutral";
+}
+
+export default function NewAssignment() {
   const [searchParams] = useSearchParams();
   const {
     prisoners,
     cells,
-    evaluateCellForPrisoner,
+    getActiveRestrictionsForPrisoner,
     getCellRecommendations,
-    requestAssignment,
+    submitCellAssignment,
   } = usePrisoners();
 
-  const activePrisoners = useMemo(
-    () => prisoners.filter((p) => p.status !== "Released"),
+  const assignablePrisoners = useMemo(
+    () =>
+      prisoners.filter(
+        (p) =>
+          p.status === "Active" &&
+          String(p.legalStatus || "").toLowerCase() !== "released"
+      ),
     [prisoners]
   );
 
-  const initialPrisonerId = searchParams.get("prisoner") || "";
+  const initialPrisonerId = Number(searchParams.get("prisoner") || 0) || null;
   const [prisonerId, setPrisonerId] = useState(initialPrisonerId);
-  const [prisonerSearch, setPrisonerSearch] = useState(() => {
-    const found = activePrisoners.find((p) => p.id === initialPrisonerId);
-    return found
-      ? `${found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
-      : "";
-  });
+  const [prisonerSearch, setPrisonerSearch] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const searchWrapRef = useRef(null);
 
-  const [selectedCellId, setSelectedCellId] = useState("");
+  useEffect(() => {
+    if (!initialPrisonerId || prisonerSearch) return;
+    const found = assignablePrisoners.find(
+      (p) => Number(p.id) === initialPrisonerId || Number(p.prisonerID) === initialPrisonerId
+    );
+    if (found) {
+      setPrisonerSearch(
+        `${found.displayId || found.id} — ${found.firstName} ${found.lastName} (${found.classification})`
+      );
+    }
+  }, [initialPrisonerId, assignablePrisoners, prisonerSearch]);
+
+  const [selectedCellId, setSelectedCellId] = useState(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [submitNotice, setSubmitNotice] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Drill-down state for Facility Cells: Building -> Block -> Cells
+  const [recLoading, setRecLoading] = useState(false);
+  const [recError, setRecError] = useState("");
+  const [recMeta, setRecMeta] = useState({
+    recommendationId: null,
+    source: null,
+    fallbackReason: null,
+    items: [],
+  });
+
   const [drillBuilding, setDrillBuilding] = useState(null);
   const [drillBlock, setDrillBlock] = useState(null);
 
   useEffect(() => {
     function onDocDown(e) {
-      if (
-        searchWrapRef.current &&
-        !searchWrapRef.current.contains(e.target)
-      ) {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target)) {
         setDropdownOpen(false);
       }
     }
@@ -63,33 +91,100 @@ export default function AssignmentForm() {
     return () => document.removeEventListener("mousedown", onDocDown);
   }, []);
 
+      const cellsRef = useRef(cells);
+      const getRecsRef = useRef(getCellRecommendations);
+      cellsRef.current = cells;
+      getRecsRef.current = getCellRecommendations;
+
+      const selectedPrisoner = useMemo(
+        () =>
+          prisonerId
+            ? prisoners.find(
+                (p) =>
+                  Number(p.id) === Number(prisonerId) ||
+                  Number(p.prisonerID) === Number(prisonerId)
+              ) || null
+            : null,
+        [prisoners, prisonerId]
+      );
+
+      useEffect(() => {
+        let active = true;
+        if (!prisonerId) {
+          setRecMeta({
+            recommendationId: null,
+            source: null,
+            fallbackReason: null,
+            items: [],
+          });
+          setRecError("");
+          setRecLoading(false);
+          return;
+        }
+
+        setRecLoading(true);
+        setRecError("");
+
+        const timer = setTimeout(() => {
+          getRecsRef.current(prisonerId)
+            .then((res) => {
+              if (!active) return;
+              const cellMap = new Map(cellsRef.current.map((c) => [Number(c.id), c]));
+              const hydrated = (res.recommendations || []).map((r) => ({
+                ...r,
+                cellId: Number(r.cellId),
+                cell: cellMap.get(Number(r.cellId)) || null,
+              }));
+              setRecMeta({
+                recommendationId: res.recommendationId,
+                source: res.source || "RuleFallback",
+                fallbackReason: res.fallbackReason || null,
+                items: hydrated,
+              });
+              if (!res.ok && res.error) {
+                setRecError(res.error);
+              }
+            })
+            .catch((err) => {
+              if (!active) return;
+              setRecError(err?.message || "Failed to load cell recommendations.");
+            })
+            .finally(() => {
+              if (active) setRecLoading(false);
+            });
+        }, 300);
+
+        return () => {
+          active = false;
+          clearTimeout(timer);
+        };
+      }, [prisonerId]);
   const filteredPrisoners = useMemo(() => {
     const q = prisonerSearch.trim().toLowerCase();
-    if (!q) return activePrisoners;
-    return activePrisoners.filter((p) =>
-      `${p.id} ${p.firstName} ${p.lastName} ${p.classification} ${
-        p.currentCell || "unassigned"
-      }`
+    if (!q) return assignablePrisoners;
+    return assignablePrisoners.filter((p) => {
+      const code = String(p.displayId || p.id || "").toLowerCase();
+      const cellLabel = p.currentCell
+        ? formatDisplayId("C", p.currentCell).toLowerCase()
+        : "unassigned";
+      return `${code} ${p.id} ${p.firstName} ${p.lastName} ${p.classification} ${cellLabel}`
         .toLowerCase()
-        .includes(q)
-    );
-  }, [activePrisoners, prisonerSearch]);
-
-  const selectedPrisoner = prisoners.find((p) => p.id === prisonerId) || null;
-  const recommendations = useMemo(
-    () => (prisonerId ? getCellRecommendations(prisonerId) : []),
-    [prisonerId, cells, prisoners]
-  );
+        .includes(q);
+    });
+  }, [assignablePrisoners, prisonerSearch]);
 
   const facilityCells = useMemo(
-    () => cells.filter((c) => !c.isTempHolding),
+    () =>
+      cells.filter(
+        (c) => !c.isTempHolding && String(c.status).toLowerCase() !== "inactive"
+      ),
     [cells]
   );
 
   const buildingGroups = useMemo(() => {
     const map = new Map();
     facilityCells.forEach((c) => {
-      const bName = c.building?.trim() || "Unassigned Building";
+      const bName = c.building?.trim() || "Main Building";
       const blName = c.block?.trim() || "General Block";
       if (!map.has(bName)) map.set(bName, new Map());
       const blockMap = map.get(bName);
@@ -112,35 +207,105 @@ export default function AssignmentForm() {
   );
 
   const activeBlockObj = useMemo(
-    () =>
-      activeBuildingObj?.blocks.find((bl) => bl.block === drillBlock) || null,
+    () => activeBuildingObj?.blocks.find((bl) => bl.block === drillBlock) || null,
     [activeBuildingObj, drillBlock]
   );
 
+  const activeRulesForPrisoner = useMemo(
+    () => (selectedPrisoner ? getActiveRestrictionsForPrisoner(selectedPrisoner.id) : []),
+    [selectedPrisoner, getActiveRestrictionsForPrisoner]
+  );
+
+  const restrictedPrisonerIds = useMemo(
+    () =>
+      new Set(
+        activeRulesForPrisoner.map((r) =>
+          Number(r.prisonerA) === Number(selectedPrisoner?.id)
+            ? Number(r.prisonerB)
+            : Number(r.prisonerA)
+        )
+      ),
+    [activeRulesForPrisoner, selectedPrisoner]
+  );
+
+  function evaluateCell(cell) {
+    if (!selectedPrisoner || !cell) {
+      return { eligible: false, blockers: ["Select a prisoner first."], warnings: [] };
+    }
+    const blockers = [];
+    const warnings = [];
+    const st = String(cell.status || "").toLowerCase();
+    const pId = Number(selectedPrisoner.id);
+
+    if (selectedPrisoner.currentCell && Number(selectedPrisoner.currentCell) === Number(cell.id)) {
+      blockers.push("Prisoner is already in this cell");
+    }
+    if (st === "maintenance" || st === "inactive") {
+      blockers.push(`Cell is ${cell.status}`);
+    }
+    if (!cell.capacity || cell.occupants.length >= cell.capacity) {
+      blockers.push("At full capacity");
+    }
+    if (!isClassificationCompatible(selectedPrisoner.classification, cell.classification)) {
+      blockers.push(
+        `${cell.classification} security does not match ${selectedPrisoner.classification}`
+      );
+    }
+    if (
+      cell.occupants.some(
+        (occId) => Number(occId) !== pId && restrictedPrisonerIds.has(Number(occId))
+      )
+    ) {
+      blockers.push("Separation restriction conflict: cannot share cell with restricted occupant");
+    }
+    if (
+      (selectedPrisoner.classification === "High" ||
+        selectedPrisoner.classification === "Maximum" ||
+        selectedPrisoner.status === "Isolation" ||
+        activeRulesForPrisoner.length > 0) &&
+      cell.capacity > 1 &&
+      cell.occupants.length > 0
+    ) {
+      warnings.push("Shared cell with active occupants for high-security/restricted inmate");
+    }
+
+    return {
+      eligible: blockers.length === 0,
+      blockers,
+      warnings,
+    };
+  }
+
+  const selectedCell = useMemo(
+    () =>
+      selectedCellId != null
+        ? cells.find((c) => Number(c.id) === Number(selectedCellId)) || null
+        : null,
+    [cells, selectedCellId]
+  );
+
   const selectedEvaluation =
-    prisonerId && selectedCellId
-      ? evaluateCellForPrisoner(prisonerId, selectedCellId)
-      : null;
+    selectedPrisoner && selectedCell ? evaluateCell(selectedCell) : null;
 
   function handleSelectPrisoner(p) {
-    setPrisonerId(p.id);
+    setPrisonerId(Number(p.id));
     setPrisonerSearch(
-      `${p.id} — ${p.firstName} ${p.lastName} (${p.classification})`
+      `${p.displayId || p.id} — ${p.firstName} ${p.lastName} (${p.classification})`
     );
     setDropdownOpen(false);
-    setSelectedCellId("");
+    setSelectedCellId(null);
     setError("");
     setSubmitNotice(null);
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     setError("");
-    if (!prisonerId) {
+    if (!selectedPrisoner) {
       setError("Search and select a prisoner first.");
       return;
     }
-    if (!selectedCellId) {
+    if (!selectedCell) {
       setError("Select a compatible destination cell.");
       return;
     }
@@ -149,30 +314,44 @@ export default function AssignmentForm() {
       return;
     }
 
-    const res = requestAssignment({
-      prisonerId,
-      toCellId: selectedCellId,
+    const evalCheck = evaluateCell(selectedCell);
+    if (!evalCheck.eligible) {
+      setError(evalCheck.blockers[0] || "Selected cell is not eligible.");
+      return;
+    }
+
+    setSubmitting(true);
+    const res = await submitCellAssignment({
+      prisonerId: Number(selectedPrisoner.id),
+      toCellId: Number(selectedCell.id),
       reason,
+      recommendationId: recMeta.recommendationId,
+      recommendedCellIds: recMeta.items.map((x) => Number(x.cellId)),
+      recommendationSource: recMeta.source,
     });
+    setSubmitting(false);
+
     if (!res.ok) {
-      setError(res.error);
+      setError(res.error || "Failed to save cell assignment.");
       return;
     }
 
     setSubmitNotice({
       id: res.record.id,
-      prisonerLabel: `${selectedPrisoner.firstName} ${selectedPrisoner.lastName} (${selectedPrisoner.id})`,
-      toCellId: res.record.toCellId,
-      status: res.record.status,
+      prisonerLabel: `${selectedPrisoner.firstName} ${selectedPrisoner.lastName} (${
+        selectedPrisoner.displayId || selectedPrisoner.id
+      })`,
+      toCellLabel: selectedCell.displayId || selectedCell.name || selectedCell.id,
+      type: res.record.type,
     });
-    setPrisonerId("");
+    setPrisonerId(null);
     setPrisonerSearch("");
-    setSelectedCellId("");
+    setSelectedCellId(null);
     setReason("");
   }
 
-  const topRec = recommendations[0] || null;
-  const secondaryRecs = recommendations.slice(1, 3);
+  const topRec = recMeta.items[0] || null;
+  const secondaryRecs = recMeta.items.slice(1, 3);
 
   return (
     <div className="e-page">
@@ -184,17 +363,14 @@ export default function AssignmentForm() {
         <div>
           <h1>Assign / Transfer Prisoner</h1>
           <p>
-            Select an inmate on the left and choose a compatible destination
-            cell on the right.
+            Search a prisoner on the left, review AI/rule cell recommendations on the right, and apply direct placement or transfer.
           </p>
         </div>
       </div>
 
       {submitNotice && (
         <div
-          className={`e-alert-box ${
-            submitNotice.status === "Pending" ? "" : "is-success"
-          }`}
+          className="e-alert-box is-success"
           role="status"
           style={{
             display: "flex",
@@ -209,18 +385,16 @@ export default function AssignmentForm() {
               size={15}
               style={{ verticalAlign: "text-bottom", marginRight: 6 }}
             />
-            <strong>{submitNotice.id}</strong> submitted for{" "}
+            <strong>{submitNotice.type}</strong> completed for{" "}
             <strong>{submitNotice.prisonerLabel}</strong> →{" "}
-            <strong>{submitNotice.toCellId}</strong> (Status:{" "}
-            <strong>{submitNotice.status}</strong>). Ready for next prisoner
-            assignment.
+            <strong>{submitNotice.toCellLabel}</strong>.
           </span>
           <Link
-            to="/employee/assignments"
+            to="/employee/assignments/history"
             className="e-btn e-btn-outline"
             style={{ padding: "6px 12px", fontSize: "13px" }}
           >
-            View Assignment List
+            View Assignment History
           </Link>
         </div>
       )}
@@ -231,7 +405,6 @@ export default function AssignmentForm() {
         </div>
       )}
 
-      {/* Split-Screen Workspace */}
       <form
         onSubmit={handleSubmit}
         noValidate
@@ -242,13 +415,13 @@ export default function AssignmentForm() {
           alignItems: "start",
         }}
       >
-        {/* LEFT COLUMN: Prisoner Selection + Assignment Confirmation */}
+        {/* LEFT COLUMN */}
         <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <section className="e-card">
-            <h2>Target Prisoner</h2>
+            <h2>Find Prisoner</h2>
             <div className="e-field" ref={searchWrapRef}>
               <label htmlFor="prisonerSearchInput">
-                Search by Name, ID, or Security Level{" "}
+                Search by Name, Prisoner ID, or Security Level{" "}
                 <span className="e-req">*</span>
               </label>
               <div className="e-combo-wrap">
@@ -258,15 +431,15 @@ export default function AssignmentForm() {
                     id="prisonerSearchInput"
                     type="text"
                     className="e-input"
-                    placeholder="Type prisoner name, ID (e.g. P-2026-003), or Unassigned..."
+                    placeholder="Type prisoner name, ID (e.g. P-2026-0001), or Unassigned..."
                     value={prisonerSearch}
                     onFocus={() => setDropdownOpen(true)}
                     onChange={(e) => {
                       setPrisonerSearch(e.target.value);
                       setDropdownOpen(true);
                       if (prisonerId) {
-                        setPrisonerId("");
-                        setSelectedCellId("");
+                        setPrisonerId(null);
+                        setSelectedCellId(null);
                       }
                       setError("");
                     }}
@@ -288,12 +461,13 @@ export default function AssignmentForm() {
                           onClick={() => handleSelectPrisoner(p)}
                         >
                           <span>
-                            <strong>{p.id}</strong> — {p.firstName} {p.lastName}
+                            <strong>{p.displayId || p.id}</strong> — {p.firstName}{" "}
+                            {p.lastName}
                           </span>
                           <span className="e-soft">
                             {p.classification} •{" "}
                             {p.currentCell
-                              ? `Cell ${p.currentCell}`
+                              ? formatDisplayId("C", p.currentCell)
                               : "Unassigned"}
                           </span>
                         </button>
@@ -334,26 +508,27 @@ export default function AssignmentForm() {
                     Current Cell
                   </div>
                   <strong>
-                    {selectedPrisoner.currentCell || "Unassigned (New Placement)"}
+                    {selectedPrisoner.currentCell
+                      ? formatDisplayId("C", selectedPrisoner.currentCell)
+                      : "Unassigned (New Placement)"}
                   </strong>
                 </div>
                 <div>
                   <div className="e-soft" style={{ fontSize: "12px" }}>
-                    Primary Offense
+                    Active Restrictions
                   </div>
-                  <strong>{selectedPrisoner.offense}</strong>
+                  <strong>{activeRulesForPrisoner.length}</strong>
                 </div>
               </div>
             )}
           </section>
 
           <section className="e-card">
-            <h2>Assignment Details & Submission</h2>
+            <h2>Direct Assignment / Transfer Details</h2>
 
-            {!selectedPrisoner || !selectedCellId || !selectedEvaluation ? (
+            {!selectedPrisoner || !selectedCell || !selectedEvaluation ? (
               <p className="e-soft" style={{ margin: 0 }}>
-                Select a prisoner above and pick a destination cell from the
-                right panel to review validation checks and submit.
+                Search and select a prisoner above, then pick an eligible destination cell on the right.
               </p>
             ) : (
               <>
@@ -367,10 +542,14 @@ export default function AssignmentForm() {
                     fontSize: "13px",
                   }}
                 >
-                  Selected Destination: <strong>{selectedCellId}</strong> (
+                  Selected Destination:{" "}
+                  <strong>
+                    {selectedCell.displayId || selectedCell.id} — {selectedCell.name}
+                  </strong>{" "}
+                  (
                   {selectedPrisoner.currentCell
-                    ? `Transfer from ${selectedPrisoner.currentCell}`
-                    : "New Placement"}
+                    ? `Transfer from ${formatDisplayId("C", selectedPrisoner.currentCell)}`
+                    : "Direct New Placement"}
                   )
                 </div>
 
@@ -381,7 +560,7 @@ export default function AssignmentForm() {
                         size={15}
                         style={{ verticalAlign: "text-bottom", marginRight: 5 }}
                       />
-                      Advisory / Housing Notice:
+                      Housing Notice:
                     </strong>
                     <ul style={{ margin: "6px 0 0", paddingLeft: "18px" }}>
                       {selectedEvaluation.warnings.map((w, idx) => (
@@ -396,33 +575,14 @@ export default function AssignmentForm() {
                     size={15}
                     style={{ verticalAlign: "text-bottom", marginRight: 6 }}
                   />
-                  {selectedEvaluation.requiresApproval ? (
-                    <span>
-                      <strong>Supervisor Approval Required:</strong> Because this
-                      involves a{" "}
-                      {selectedPrisoner.classification === "Maximum"
-                        ? "Maximum security inmate"
-                        : selectedPrisoner.status === "Isolation"
-                        ? "Isolation inmate"
-                        : selectedEvaluation.warnings.length > 0
-                        ? "housing/separation warning"
-                        : "cell transfer"}
-                      , this request will be queued as <strong>Pending</strong>{" "}
-                      until approved.
-                    </span>
-                  ) : (
-                    <span>
-                      <strong>Direct Placement Eligible:</strong> Standard
-                      placement passes all checks and will take effect
-                      immediately upon submission.
-                    </span>
-                  )}
+                  <span>
+                    <strong>Atomic Placement / Transfer:</strong> Moves the prisoner immediately in MariaDB and enforces separation restrictions.
+                  </span>
                 </div>
 
                 <div className="e-field">
                   <label htmlFor="assignmentReason">
-                    Assignment / Transfer Reason{" "}
-                    <span className="e-req">*</span>
+                    Assignment / Transfer Reason <span className="e-req">*</span>
                   </label>
                   <textarea
                     id="assignmentReason"
@@ -438,16 +598,19 @@ export default function AssignmentForm() {
                 </div>
 
                 <div className="e-head-actions" style={{ marginTop: "16px" }}>
-                  <button type="submit" className="e-btn e-btn-primary">
+                  <button
+                    type="submit"
+                    className="e-btn e-btn-primary"
+                    disabled={submitting || !selectedEvaluation.eligible}
+                  >
                     <Send size={16} />
-                    {selectedEvaluation.requiresApproval
-                      ? "Submit for Approval"
+                    {submitting
+                      ? "Saving..."
+                      : selectedPrisoner.currentCell
+                      ? "Confirm & Transfer Cell"
                       : "Confirm & Assign Cell"}
                   </button>
-                  <Link
-                    to="/employee/assignments"
-                    className="e-btn e-btn-outline"
-                  >
+                  <Link to="/employee/assignments" className="e-btn e-btn-outline">
                     Cancel
                   </Link>
                 </div>
@@ -456,7 +619,7 @@ export default function AssignmentForm() {
           </section>
         </div>
 
-        {/* RIGHT COLUMN: Ranked Cell Recommendations + Facility Cell Drill-Down */}
+        {/* RIGHT COLUMN */}
         <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
           <section className="e-card">
             <div
@@ -466,6 +629,7 @@ export default function AssignmentForm() {
                 justifyContent: "space-between",
                 gap: "8px",
                 marginBottom: "12px",
+                flexWrap: "wrap",
               }}
             >
               <h2
@@ -479,40 +643,48 @@ export default function AssignmentForm() {
                 <Sparkles size={18} />
                 Ranked Cell Recommendations
               </h2>
-              <span className="e-soft" style={{ fontSize: "12px" }}>
-                Sorted by security, housing & capacity
-              </span>
+
+              {selectedPrisoner && !recLoading && recMeta.source && (
+                <span className={sourceBadgeClass(recMeta.source)}>
+                  Source: {recMeta.source}
+                </span>
+              )}
             </div>
+
+            {recMeta.fallbackReason && selectedPrisoner && !recLoading && (
+              <div className="e-alert-box" style={{ marginBottom: "12px", fontSize: "12px" }}>
+                Fallback reason: {recMeta.fallbackReason}
+              </div>
+            )}
+
+            {recError && (
+              <div className="e-alert-box is-danger" style={{ marginBottom: "12px" }}>
+                {recError}
+              </div>
+            )}
 
             {!selectedPrisoner ? (
               <p className="e-soft" style={{ margin: 0 }}>
                 Select a prisoner on the left to view ranked compatible cells.
               </p>
-            ) : recommendations.length === 0 ? (
+            ) : recLoading ? (
+              <p className="e-soft" style={{ margin: 0 }}>
+                Evaluating eligible cells and ranking recommendations...
+              </p>
+            ) : recMeta.items.length === 0 ? (
               <div className="e-alert-box is-danger">
                 No eligible cells are currently available for{" "}
                 <strong>
                   {selectedPrisoner.firstName} {selectedPrisoner.lastName}
                 </strong>{" "}
-                ({selectedPrisoner.classification} Security). Create a compatible
-                cell in{" "}
-                <Link to="/employee/cells/new" style={{ fontWeight: 600 }}>
-                  Cell Management
-                </Link>
-                .
+                ({selectedPrisoner.classification} Security).
               </div>
             ) : (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "12px",
-                }}
-              >
-                {/* Rank #1 Full-Size Card */}
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
                 {topRec &&
                   (() => {
-                    const isPicked = selectedCellId === topRec.cellId;
+                    const isPicked = Number(selectedCellId) === Number(topRec.cellId);
+                    const cellObj = topRec.cell;
                     return (
                       <div
                         key={topRec.cellId}
@@ -522,7 +694,7 @@ export default function AssignmentForm() {
                             : "1px solid var(--e-border)",
                           borderRadius: "12px",
                           padding: "16px",
-                          background: "var(--e-surface)",
+                          background: "transparent",
                         }}
                       >
                         <div
@@ -537,22 +709,20 @@ export default function AssignmentForm() {
                         >
                           <div>
                             <span className="e-badge e-badge-success">
-                              Rank #1 • Match {topRec.score}%
+                              Rank #1 • Score {topRec.score}
                             </span>{" "}
-                            <strong
-                              style={{ fontSize: "16px", marginLeft: "6px" }}
-                            >
-                              {topRec.cell.id} — {topRec.cell.name}
+                            <strong style={{ fontSize: "16px", marginLeft: "6px" }}>
+                              {cellObj?.displayId || formatDisplayId("C", topRec.cellId)} —{" "}
+                              {topRec.cellNumber || cellObj?.name || `Cell ${topRec.cellId}`}
                             </strong>
                             <div
                               className="e-soft"
                               style={{ marginTop: "4px", fontSize: "12px" }}
                             >
-                              {topRec.cell.building || "Unassigned Building"} •{" "}
-                              {topRec.cell.block || "General Block"} •{" "}
-                              {topRec.cell.classification} •{" "}
-                              {topRec.cell.occupants.length}/
-                              {topRec.cell.capacity} occupied
+                              {topRec.building} • {topRec.block}
+                              {cellObj
+                                ? ` • ${cellObj.classification} • ${cellObj.occupants.length}/${cellObj.capacity} occupied`
+                                : ""}
                             </div>
                           </div>
 
@@ -563,7 +733,7 @@ export default function AssignmentForm() {
                             }`}
                             style={{ padding: "6px 14px", fontSize: "13px" }}
                             onClick={() => {
-                              setSelectedCellId(topRec.cellId);
+                              setSelectedCellId(Number(topRec.cellId));
                               setError("");
                             }}
                           >
@@ -571,17 +741,19 @@ export default function AssignmentForm() {
                           </button>
                         </div>
 
-                        <ul
-                          style={{
-                            margin: "4px 0 0",
-                            paddingLeft: "18px",
-                            fontSize: "13px",
-                          }}
-                        >
-                          {topRec.reasons.map((r, i) => (
-                            <li key={i}>{r}</li>
-                          ))}
-                        </ul>
+                        {topRec.reasons.length > 0 && (
+                          <ul
+                            style={{
+                              margin: "4px 0 0",
+                              paddingLeft: "18px",
+                              fontSize: "13px",
+                            }}
+                          >
+                            {topRec.reasons.map((r, i) => (
+                              <li key={i}>{r}</li>
+                            ))}
+                          </ul>
+                        )}
 
                         {topRec.warnings.length > 0 && (
                           <div
@@ -605,18 +777,16 @@ export default function AssignmentForm() {
                     );
                   })()}
 
-                {/* Rank #2 & #3 Compact Cards */}
                 {secondaryRecs.length > 0 && (
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns:
-                        "repeat(auto-fit, minmax(220px, 1fr))",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
                       gap: "10px",
                     }}
                   >
                     {secondaryRecs.map((rec, idx) => {
-                      const isPicked = selectedCellId === rec.cellId;
+                      const isPicked = Number(selectedCellId) === Number(rec.cellId);
                       return (
                         <div
                           key={rec.cellId}
@@ -626,7 +796,7 @@ export default function AssignmentForm() {
                               : "1px solid var(--e-border)",
                             borderRadius: "10px",
                             padding: "10px 14px",
-                            background: "var(--e-surface)",
+                            background: "transparent",
                             display: "flex",
                             justifyContent: "space-between",
                             alignItems: "center",
@@ -639,18 +809,17 @@ export default function AssignmentForm() {
                                 className="e-badge e-badge-neutral"
                                 style={{ marginRight: "6px" }}
                               >
-                                Rank #{idx + 2}
+                                Rank #{idx + 2} • {rec.score}
                               </span>
                               <strong>
-                                {rec.cell.id} ({rec.cell.name})
+                                {rec.cellNumber || formatDisplayId("C", rec.cellId)}
                               </strong>
                             </div>
                             <div
                               className="e-soft"
                               style={{ fontSize: "12px", marginTop: "3px" }}
                             >
-                              {rec.cell.building || "Unassigned Building"} •{" "}
-                              {rec.cell.block || "General Block"}
+                              {rec.building} • {rec.block}
                             </div>
                           </div>
 
@@ -661,7 +830,7 @@ export default function AssignmentForm() {
                             }`}
                             style={{ padding: "5px 10px", fontSize: "12px" }}
                             onClick={() => {
-                              setSelectedCellId(rec.cellId);
+                              setSelectedCellId(Number(rec.cellId));
                               setError("");
                             }}
                           >
@@ -676,7 +845,6 @@ export default function AssignmentForm() {
             )}
           </section>
 
-          {/* All Facility Cells Drill-Down (Building -> Block -> Cells) */}
           <section className="e-card">
             <div
               style={{
@@ -749,8 +917,7 @@ export default function AssignmentForm() {
 
             {!selectedPrisoner ? (
               <p className="e-soft" style={{ margin: 0 }}>
-                Select a prisoner on the left to check cell compatibility by
-                building and block.
+                Select a prisoner on the left to check cell compatibility by building and block.
               </p>
             ) : facilityCells.length === 0 ? (
               <p className="e-empty">No facility cells created yet.</p>
@@ -850,11 +1017,8 @@ export default function AssignmentForm() {
                 }}
               >
                 {activeBlockObj.cells.map((cell) => {
-                  const check = evaluateCellForPrisoner(
-                    selectedPrisoner.id,
-                    cell.id
-                  );
-                  const isPicked = selectedCellId === cell.id;
+                  const check = evaluateCell(cell);
+                  const isPicked = Number(selectedCellId) === Number(cell.id);
 
                   return (
                     <div
@@ -878,7 +1042,7 @@ export default function AssignmentForm() {
                         }}
                       >
                         <strong>
-                          {cell.id} — {cell.name}
+                          {cell.displayId || cell.id} — {cell.name}
                         </strong>
                         <span className="e-badge e-badge-neutral">
                           {cell.classification}
@@ -918,11 +1082,13 @@ export default function AssignmentForm() {
                             fontSize: "12px",
                           }}
                           onClick={() => {
-                            setSelectedCellId(cell.id);
+                            setSelectedCellId(Number(cell.id));
                             setError("");
                           }}
                         >
-                          {isPicked ? "Selected Destination" : `Choose ${cell.id}`}
+                          {isPicked
+                            ? "Selected Destination"
+                            : `Choose ${cell.displayId || cell.id}`}
                         </button>
                       )}
                     </div>

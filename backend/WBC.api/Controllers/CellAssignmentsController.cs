@@ -11,6 +11,10 @@ using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
 
+using WBC.api.Services.AI;
+using System.Security.Cryptography;
+using System.Text;
+
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Roles = "Super Admin,Administrator,Personnel")]
@@ -489,6 +493,309 @@ public class CellAssignmentsController : ControllerBase
         }
     }
 
+    // POST: api/cellassignments/transfer
+    [HttpPost("transfer")]
+    public async Task<ActionResult<CellAssignmentResponseDto>>
+        TransferAssignment(TransferCellAssignmentDto transferDto)
+    {
+        var userID = await GetActiveUserIDAsync();
+
+        if (userID == null)
+            return Unauthorized(new
+            {
+                message = "Authenticated user is inactive or does not exist."
+            });
+
+        if (transferDto.PrisonerID <= 0 || transferDto.TargetCellID <= 0)
+            return BadRequest(new
+            {
+                message = "PrisonerID and TargetCellID are required."
+            });
+
+        var remarks = NormalizeRemarks(transferDto.Remarks);
+
+        if (remarks != null && remarks.Length > MaxRemarksLength)
+            return BadRequest(new
+            {
+                message = $"Remarks cannot exceed {MaxRemarksLength} characters."
+            });
+
+        var actorUserID = userID.Value;
+
+        // Unlocked read BEFORE the transaction (same pattern as Update/Release)
+        // so the row can be locked by primary key after the prisoner lock.
+        var currentAssignmentID = await _context.cellassignments
+            .AsNoTracking()
+            .Where(a =>
+                a.PrisonerID == transferDto.PrisonerID &&
+                a.ReleasedAt == null)
+            .Select(a => (int?)a.AssignmentID)
+            .FirstOrDefaultAsync();
+
+        if (currentAssignmentID == null)
+            return BadRequest(new
+            {
+                message = "Prisoner does not currently have an active cell assignment."
+            });
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
+        try
+        {
+            // Lock step 1: prisoner row first.
+            var lockedPrisoners = await _context.prisoners
+                .FromSqlInterpolated(
+                    $"SELECT * FROM prisoners WHERE PrisonerID = {transferDto.PrisonerID} FOR UPDATE")
+                .ToListAsync();
+
+            var prisoner = lockedPrisoners.FirstOrDefault();
+
+            if (prisoner == null)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Prisoner does not exist.",
+                    BadRequest(new { message = "Prisoner does not exist." }));
+
+            if (!string.Equals(
+                    prisoner.Status?.Trim(),
+                    "Active",
+                    StringComparison.OrdinalIgnoreCase))
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Prisoner is not active.",
+                    BadRequest(new { message = "Cannot transfer an inactive prisoner." }));
+
+            // Lock step 2: the active assignment, by PRIMARY KEY (no range/gap
+            // locks on the PrisonerID index, which caused deadlocks).
+            var currentAssignment = await LockAssignmentAsync(
+                currentAssignmentID.Value,
+                transferDto.PrisonerID);
+
+            if (currentAssignment == null || currentAssignment.ReleasedAt != null)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Assignment changed during transfer.",
+                    Conflict(new
+                    {
+                        message = "The prisoner's assignment changed. Please refresh and try again."
+                    }));
+
+            if (currentAssignment.CellID == transferDto.TargetCellID)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Target cell is the same as the prisoner's current cell.",
+                    BadRequest(new
+                    {
+                        message = "Prisoner is already assigned to the selected target cell."
+                    }));
+
+            // Lock step 3: target cell only. Source cell needs no lock
+            // (transfer only frees a slot there), so lock order stays
+            // prisoner -> assignment -> cell, one lock per level.
+            var targetCellRows = await _context.cells
+                .FromSqlInterpolated(
+                    $"SELECT * FROM cells WHERE CellID = {transferDto.TargetCellID} FOR UPDATE")
+                .ToListAsync();
+
+            var targetCell = targetCellRows.FirstOrDefault();
+
+            if (targetCell == null)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Target cell does not exist.",
+                    BadRequest(new { message = "Target cell does not exist." }));
+
+            if (UnassignableCellStatuses.Contains(
+                    targetCell.Status?.Trim(),
+                    StringComparer.OrdinalIgnoreCase))
+            {
+                var msg = $"Cannot transfer prisoners to a cell with status '{targetCell.Status}'.";
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    msg,
+                    BadRequest(new { message = msg }));
+            }
+
+            if (string.IsNullOrWhiteSpace(prisoner.SecurityClassification) ||
+                string.IsNullOrWhiteSpace(targetCell.SecurityLevel))
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Missing security classification or cell security level.",
+                    BadRequest(new
+                    {
+                        message = "Prisoner classification and cell security level must be specified."
+                    }));
+
+            var normPrisonerSec = CellEligibilityAndFallbackService.NormalizeSecurity(
+                prisoner.SecurityClassification);
+            var normTargetSec = CellEligibilityAndFallbackService.NormalizeSecurity(
+                targetCell.SecurityLevel);
+
+            if (!string.Equals(
+                    normPrisonerSec,
+                    normTargetSec,
+                    StringComparison.OrdinalIgnoreCase))
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Security classification does not match target cell security level.",
+                    Conflict(new
+                    {
+                        message = "Prisoner security classification does not match the target cell security level."
+                    }));
+
+            // Check current occupants of the target cell (excluding the prisoner being transferred).
+            var targetOccupantIDs = await _context.cellassignments
+                .Where(a =>
+                    a.CellID == transferDto.TargetCellID &&
+                    a.ReleasedAt == null &&
+                    a.PrisonerID != transferDto.PrisonerID)
+                .Select(a => a.PrisonerID)
+                .ToListAsync();
+
+            if (targetCell.Capacity <= 0 || targetOccupantIDs.Count >= targetCell.Capacity)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Target cell is at maximum capacity.",
+                    Conflict(new
+                    {
+                        message = "Target cell has reached its maximum capacity."
+                    }));
+
+            // Hard separation restriction check against all current occupants of the target cell.
+            var hasRestrictionConflict = await _context.separationrestrictions
+                .AnyAsync(r =>
+                    r.IsActive == true &&
+                    (
+                        (r.PrisonerID1 == transferDto.PrisonerID &&
+                         targetOccupantIDs.Contains(r.PrisonerID2))
+                        ||
+                        (r.PrisonerID2 == transferDto.PrisonerID &&
+                         targetOccupantIDs.Contains(r.PrisonerID1))
+                    ));
+
+            if (hasRestrictionConflict)
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Active separation restriction with a current occupant of the target cell.",
+                    Conflict(new
+                    {
+                        message = "Cannot transfer: prisoner has an active separation restriction with an occupant of the target cell."
+                    }));
+
+            var now = DateTime.UtcNow;
+            var previousCellID = currentAssignment.CellID;
+            var previousAssignmentID = currentAssignment.AssignmentID;
+
+            currentAssignment.ReleasedAt = now;
+
+            // Flush the release FIRST. ActivePrisonerID is a generated column
+            // behind UQ_Active_Prisoner; EF cannot order UPDATE before INSERT
+            // in one batch, so a single SaveChanges hit duplicate-key (1062).
+            await _context.SaveChangesAsync();
+
+            var transferRemarks = string.IsNullOrWhiteSpace(remarks)
+                ? $"Transferred from Cell #{previousCellID} to Cell #{transferDto.TargetCellID}"
+                : remarks.StartsWith("Transfer", StringComparison.OrdinalIgnoreCase)
+                    ? remarks
+                    : $"Transfer: {remarks} (from Cell #{previousCellID})";
+
+            var newAssignment = new cellassignment
+            {
+                PrisonerID = transferDto.PrisonerID,
+                CellID = transferDto.TargetCellID,
+                AssignedByUserID = actorUserID,
+                AssignedAt = now,
+                ReleasedAt = null,
+                Remarks = transferRemarks.Length > MaxRemarksLength
+                    ? transferRemarks[..MaxRemarksLength]
+                    : transferRemarks
+            };
+
+            _context.cellassignments.Add(newAssignment);
+            await _context.SaveChangesAsync();
+
+            var auditDescription = JsonSerializer.Serialize(new
+            {
+                oldValues = new
+                {
+                    assignmentID = previousAssignmentID,
+                    cellID = previousCellID,
+                    releasedAt = now
+                },
+                newValues = new
+                {
+                    newAssignment.AssignmentID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    newAssignment.AssignedByUserID,
+                    newAssignment.AssignedAt,
+                    newAssignment.Remarks
+                }
+            });
+
+            await _auditLogService.LogAsync(
+                actorUserID,
+                "TRANSFER",
+                "CellAssignment",
+                newAssignment.AssignmentID,
+                auditDescription);
+
+            await transaction.CommitAsync();
+
+            return CreatedAtAction(
+                nameof(GetAssignmentById),
+                new { id = newAssignment.AssignmentID },
+                _mapper.Map<CellAssignmentResponseDto>(newAssignment));
+        }
+        catch (DbUpdateException ex)
+            when (ex.InnerException is MySqlException mysqlException &&
+                  mysqlException.Number == 1062)
+        {
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                message = "A conflicting assignment already exists. Please refresh and try again."
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+    }
+
     // PUT: api/cellassignments/{id}
     [HttpPut("{id}")]
     public async Task<ActionResult<CellAssignmentResponseDto>>
@@ -710,4 +1017,69 @@ public class CellAssignmentsController : ControllerBase
             throw;
         }
     }
+                [HttpGet("recommendations")]
+            public async Task<ActionResult<CellRecommendationResponse>> GetRecommendations(
+                [FromQuery] int prisonerId,
+                [FromServices] CellEligibilityAndFallbackService eligibility,
+                [FromServices] GeminiCellRankerService gemini,
+                [FromServices] MongoAiRepository mongo,
+                CancellationToken ct)
+            {
+                if (prisonerId <= 0)
+                    return BadRequest(new { message = "Valid prisonerId is required." });
+
+                var (ok, error, prisonerFact, candidates) = await eligibility.LoadEligibleAsync(prisonerId, ct);
+                if (!ok || prisonerFact == null)
+                    return BadRequest(new { message = error ?? "Prisoner is not eligible for assignment." });
+
+                var recommendationId = $"REC-{Guid.NewGuid():N}"[..16];
+
+                if (candidates.Count == 0)
+                {
+                    var emptyResp = new CellRecommendationResponse(
+                        recommendationId, prisonerId, "RuleFallback", "No eligible cells available.", new());
+                    await mongo.TryLogRecommendationAsync(recommendationId, "RuleFallback", "No eligible cells available.", prisonerFact, 0, new(), ct);
+                    return Ok(emptyResp);
+                }
+
+                var fingerprint = System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Encoding.UTF8.GetBytes(
+                        System.Text.Json.JsonSerializer.Serialize(new { prisonerFact, candidates })));
+                var cacheKey = Convert.ToHexString(fingerprint);
+
+                var cached = await mongo.TryGetCachedAsync(cacheKey, ct);
+                if (cached != null && cached.Count > 0)
+                {
+                    var cacheResp = new CellRecommendationResponse(recommendationId, prisonerId, "Cache", null, cached);
+                    await mongo.TryLogRecommendationAsync(recommendationId, "Cache", null, prisonerFact, candidates.Count, cached, ct);
+                    return Ok(cacheResp);
+                }
+
+                var (aiOk, aiErr, aiRanked) = await gemini.RankAsync(prisonerFact, candidates, ct);
+                if (aiOk && aiRanked != null && aiRanked.Count > 0)
+                {
+                    await mongo.TrySetCacheAsync(cacheKey, aiRanked, ct);
+                    await mongo.TryLogRecommendationAsync(recommendationId, "Gemini", null, prisonerFact, candidates.Count, aiRanked, ct);
+                    return Ok(new CellRecommendationResponse(recommendationId, prisonerId, "Gemini", null, aiRanked));
+                }
+
+                var fallbackRanked = eligibility.RankByRules(prisonerFact, candidates);
+                await mongo.TryLogRecommendationAsync(recommendationId, "RuleFallback", aiErr ?? "Gemini fallback", prisonerFact, candidates.Count, fallbackRanked, ct);
+                return Ok(new CellRecommendationResponse(recommendationId, prisonerId, "RuleFallback", aiErr, fallbackRanked));
+            }
+
+            [HttpPost("recommendations/outcome")]
+            public async Task<IActionResult> RecordRecommendationOutcome(
+                [FromBody] RecordRecommendationOutcomeRequest req,
+                [FromServices] MongoAiRepository mongo,
+                CancellationToken ct)
+            {
+                if (string.IsNullOrWhiteSpace(req.RecommendationId) || string.IsNullOrWhiteSpace(req.Outcome))
+                    return BadRequest(new { message = "RecommendationId and Outcome are required." });
+
+                var userId = await GetActiveUserIDAsync();
+                await mongo.TryRecordOutcomeAsync(req, userId, ct);
+                return Ok(new { message = "Outcome recorded." });
+            }
+
 }

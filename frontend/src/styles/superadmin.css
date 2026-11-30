@@ -1311,38 +1311,283 @@
 .sa-perm-no { color: #b0b7c9; display: inline-grid; place-items: center; }
 
 /* Responsive Breakpoints */
+/* Box-sizing & Overflow Safeguards */
+.sa-shell,
+.sa-shell *,
+.sa-shell *::before,
+.sa-shell *::after,
+.sa-modal-backdrop,
+.sa-modal-backdrop *,
+.sa-auth-shell,
+.sa-auth-shell * {
+  box-sizing: border-box;
+}
+
+.sa-shell {
+  overflow-x: clip;
+}
+
+.sa-table-wrap {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Tablet & Small Laptop (<= 960px) */
 @media (max-width: 960px) {
   .sa-sidebar {
     position: fixed;
+    top: 0;
     left: -290px;
+    height: 100dvh;
+    max-width: 85vw;
+    z-index: 55;
     transition: left 0.22s ease;
   }
+
   .sa-sidebar.sa-sidebar-open {
     left: 0;
   }
+
   .sa-sidebar-backdrop {
     position: fixed;
     inset: 0;
     background: rgba(13, 20, 82, 0.45);
-    z-index: 35;
+    z-index: 52;
   }
+
   .sa-hamburger,
   .sa-mobile-close {
     display: inline-grid;
     place-items: center;
   }
+
+  .sa-content {
+    padding: 18px;
+  }
+
   .sa-charts-grid {
     grid-template-columns: 1fr;
   }
+
   .sa-form-row {
     grid-template-columns: 1fr;
   }
 }
+
+/* Mobile Phones (<= 640px) */
+@media (max-width: 640px) {
+  /* Compact Topbar & Full-Width Popovers */
+  .sa-topbar {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .sa-topbar-left {
+    min-width: 0;
+    flex: 1;
+    gap: 10px;
+  }
+
+  .sa-topbar-left > div {
+    min-width: 0;
+  }
+
+  .sa-breadcrumb,
+  .sa-page-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sa-page-title {
+    font-size: 1.05rem;
+  }
+
+  .sa-topbar-right {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .sa-topbar-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .sa-profile-trigger {
+    padding: 4px;
+  }
+
+  .sa-profile-meta {
+    display: none;
+  }
+
+  .sa-popover {
+    position: fixed;
+    top: 58px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+  }
+
+  /* Fluid Content, Cards & KPI Grids */
+  .sa-content {
+    padding: 12px;
+  }
+
+  .sa-stack {
+    gap: 14px;
+  }
+
+  .sa-card {
+    padding: 14px;
+    border-radius: 10px;
+  }
+
+  .sa-kpi-grid {
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+  }
+
+  .sa-kpi-card {
+    padding: 12px 14px;
+  }
+
+  .sa-kpi-value {
+    font-size: 1.35rem;
+  }
+
+  /* Stacked Search & Filter Toolbars */
+  .sa-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .sa-toolbar-filters {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .sa-search-box {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .sa-filter-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .sa-filter-group select,
+  .sa-filter-group input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .sa-toolbar > .sa-btn,
+  .sa-card-header > .sa-btn {
+    width: 100%;
+  }
+
+  /* Compact Tables, Charts & Lists */
+  .sa-table th,
+  .sa-table td {
+    padding: 9px 10px;
+    font-size: 0.78rem;
+  }
+
+  .sa-bar-chart {
+    gap: 6px;
+    height: 150px;
+  }
+
+  .sa-list-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .sa-pagination {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+
+  .sa-pagination-controls {
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  /* Mobile Modals & Auth Gate */
+  .sa-modal-backdrop {
+    padding: 10px;
+  }
+
+  .sa-modal {
+    max-height: 92dvh;
+    border-radius: 12px;
+  }
+
+  .sa-modal-header,
+  .sa-modal-body,
+  .sa-modal-footer {
+    padding: 14px;
+  }
+
+  .sa-modal-footer {
+    flex-direction: column-reverse;
+    gap: 8px;
+  }
+
+  .sa-modal-footer .sa-btn {
+    width: 100%;
+  }
+
+  .sa-verify-box-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .sa-auth-card {
+    padding: 20px;
+  }
+
+  .sa-auth-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 8px;
+  }
+}
+
 .sa-auth-card .sa-checkbox-field span {
   color: var(--sa-text);
   font-weight: 500;
 }
+
 .sa-auth-footer .sa-btn-ghost {
   color: var(--sa-navy-primary);
   border-color: var(--sa-border);
+}
+
+/* Occupancy bars (Dashboard chart 4 and Cell Management table) */
+.sa-occupancy-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sa-meter-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 160px;
+}
+
+.sa-meter-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.8rem;
 }

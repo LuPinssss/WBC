@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import AdminSidebar from "../components/superadmin/AdminSidebar";
 import AdminHeader from "../components/superadmin/AdminHeader";
 
@@ -18,8 +18,25 @@ export default function SuperAdminLayout({
 }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") setMobileNavOpen(false);
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mobileNavOpen]);
+
   return (
-    <div className="sa-shell">
+    <div className={`sa-shell ${mobileNavOpen ? "is-mobile-nav-open" : ""}`}>
       <AdminSidebar
         activeRoute={activeRoute}
         onSelectRoute={onSelectRoute}

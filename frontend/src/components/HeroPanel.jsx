@@ -1,4 +1,5 @@
-import prisonPhoto from "../assets/prison.jpg";
+import prisonPhoto from "../assets/prison.png";
+import wbcLogo from "../assets/wbc-logo.png";
 
 const ShieldIcon = () => (
   <svg viewBox="0 0 64 64" aria-hidden="true">
@@ -50,14 +51,15 @@ const FEATURES = [
 export default function HeroPanel() {
   return (
     <aside className="hero" style={{ "--hero-image": `url(${prisonPhoto})` }}>
-      <div className="logo">W.B.C</div>
+      <div className="brand">
+        <img className="logo" src={wbcLogo} alt="W.B.C logo" />
+      </div>
 
-      <h1>
-        White
+      <h2>
+        Prisoner Cell Separation and
         <br />
-        Blood Cell
-      </h1>
-      <h2>Prison Cell Separation and Visitation Management</h2>
+        Visitation Management System
+      </h2>
 
       <div className="rule" />
 

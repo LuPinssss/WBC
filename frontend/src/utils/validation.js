@@ -1,5 +1,6 @@
 const REQUIRED_SIGNUP_FIELDS = [
-  "fullName",
+  "firstName",
+  "lastName",
   "email",
   "phone",
   "username",

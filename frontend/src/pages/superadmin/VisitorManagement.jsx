@@ -56,7 +56,8 @@ export default function VisitorManagement({ subView = "visitors-records", global
         v.user?.fullName ||
         `Visitor #${id}`;
       const vAppointments = appointments.filter((a) => (a.visitorID ?? a.visitorId) === id);
-      const isVerified = Boolean(v.isVerified ?? v.verified ?? true);
+      const verificationStatus = v.verificationStatus || "Pending";
+      const isVerified = String(verificationStatus).toLowerCase() === "verified";
 
       return {
         ...v,
@@ -64,6 +65,7 @@ export default function VisitorManagement({ subView = "visitors-records", global
         _fullName: fullName,
         _appointments: vAppointments,
         _isVerified: isVerified,
+        _verificationStatus: verificationStatus,
       };
     });
   }, [visitors, appointments]);
@@ -102,7 +104,8 @@ export default function VisitorManagement({ subView = "visitors-records", global
       const plainId =
         typeof res === "string"
           ? res
-          : res?.identificationNumber || res?.verificationId || res?.governmentId || JSON.stringify(res);
+          : res?.validIDNumber ?? res?.ValidIDNumber ?? res?.identificationNumber ?? res?.verificationId ?? res?.governmentId;
+      if (!plainId) throw new Error("The server returned no ID number for this visitor.");
       setDecryptedIdValue(plainId);
       setSelectedVisitor(verifyConfirmVisitor);
       setVerifyConfirmVisitor(null);
@@ -121,7 +124,7 @@ export default function VisitorManagement({ subView = "visitors-records", global
         <Lock size={16} />
         <span>
           <strong>AES-256-GCM Privacy Protection:</strong> Visitor government IDs are encrypted at rest and excluded from list responses. Accessing plaintext IDs invokes{" "}
-          <code>GET /api/Visitors/{id}/verification-id</code> and records a{" "}
+          <code>{"GET /api/Visitors/{id}/verification-id"}</code> and records a{" "}
           <code>VIEW_VERIFICATION_ID</code> audit entry.
         </span>
       </div>
@@ -182,11 +185,16 @@ export default function VisitorManagement({ subView = "visitors-records", global
             {
               key: "govId",
               header: "Government ID",
-              render: () => (
+              render: (v) => (
                 <span className="sa-encrypted-pill">
-                  <Lock size={12} /> AES-256-GCM Encrypted
+                  <Lock size={12} /> {v.validIDType || "ID"} · Encrypted
                 </span>
               ),
+            },
+            {
+              key: "_verificationStatus",
+              header: "Verification",
+              render: (v) => <StatusBadge status={v._verificationStatus} />,
             },
             {
               key: "_appointments",

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Database, KeyRound, Server, Shield, XCircle } from "lucide-react";
 import { wbcApi } from "../../services/wbcApi";
 
-export default function SystemMonitoring({ subView = "system-etl", currentUser, refreshSignal }) {
+export default function SystemMonitoring({ subView = "system-config", currentUser, refreshSignal }) {
   const [healthStatus, setHealthStatus] = useState({
     loading: true,
     healthy: false,
@@ -38,9 +38,43 @@ export default function SystemMonitoring({ subView = "system-etl", currentUser, 
     }
   }, []);
 
+  const [etlStatus, setEtlStatus] = useState({ loading: true, connected: false, etl: [], message: "" });
+
+  const checkEtl = useCallback(async () => {
+    setEtlStatus((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await wbcApi.warehouse.etlStatus();
+      setEtlStatus({
+        loading: false,
+        connected: Boolean(res?.connected),
+        source: res?.source,
+        etl: res?.etl || [],
+        message: res?.message || "",
+        checkedAt: new Date().toLocaleTimeString(),
+      });
+    } catch (err) {
+      setEtlStatus({
+        loading: false,
+        connected: false,
+        etl: [],
+        message: err.message || "Warehouse status endpoint unreachable",
+        checkedAt: new Date().toLocaleTimeString(),
+      });
+    }
+  }, []);
+
   useEffect(() => {
     checkHealth();
   }, [checkHealth, refreshSignal]);
+
+  useEffect(() => {
+    checkEtl();
+  }, [checkEtl, refreshSignal]);
+
+  const latestEtlLoad = etlStatus.etl
+    .map((r) => (r.lastSuccessfulLoad ? new Date(r.lastSuccessfulLoad) : null))
+    .filter((d) => d && !Number.isNaN(d.getTime()))
+    .sort((a, b) => b - a)[0];
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
@@ -230,7 +264,7 @@ export default function SystemMonitoring({ subView = "system-etl", currentUser, 
         </div>
       </div>
 
-      {/* Data Warehouse & ETL Status Card (Honest Integration Placeholder) */}
+      {/* Data Warehouse & ETL Status Card (live from /api/warehouse/etl-status) */}
       <div className="sa-card">
         <div className="sa-card-header">
           <div>
@@ -242,28 +276,35 @@ export default function SystemMonitoring({ subView = "system-etl", currentUser, 
           <Database size={20} className="sa-text-primary" />
         </div>
 
-        <div className="sa-banner sa-banner-warn">
-          <span>
-            <strong>Backend Integration Placeholder:</strong> The incremental Python ETL pipeline (
-            <code>bi-dashboard/etl.py</code>) writes watermarks to <code>wbc_warehouse.ETLControl</code>,
-            but no C# Web API endpoint (e.g., <code>GET /api/System/etl-status</code>) is currently exposed by{" "}
-            <code>WBC.api</code>. Live ETL telemetry below will automatically populate once that endpoint is added.
-          </span>
-        </div>
+        {!etlStatus.loading && !etlStatus.connected && (
+          <div className="sa-banner sa-banner-warn" role="alert">
+            <span>
+              <strong>Warehouse unavailable:</strong> {etlStatus.message || "Could not reach the data warehouse."}
+            </span>
+          </div>
+        )}
 
         <div className="sa-detail-grid">
           <div>
             <span>Warehouse Connection Status</span>
-            <strong>Not exposed via C# API (Python wbc_etl / wbc_bi only)</strong>
+            <strong>
+              {etlStatus.loading
+                ? "Checking..."
+                : etlStatus.connected
+                ? `Connected (${etlStatus.source || "wbc_warehouse"}) · checked ${etlStatus.checkedAt}`
+                : "Not connected"}
+            </strong>
           </div>
           <div>
             <span>Last Successful ETL Execution</span>
-            <strong>Awaiting /api/System/etl-status endpoint</strong>
+            <strong>{latestEtlLoad ? latestEtlLoad.toLocaleString() : "No loads recorded"}</strong>
           </div>
-          <div>
-            <span>Last Loaded Watermarks (ETLControl)</span>
-            <strong>prisoners · cells · cellassignments (DATETIME(6))</strong>
-          </div>
+          {etlStatus.etl.map((r) => (
+            <div key={r.sourceTable}>
+              <span>Watermark: {r.sourceTable}</span>
+              <strong>{r.lastSuccessfulLoad ? new Date(r.lastSuccessfulLoad).toLocaleString() : "Never loaded"}</strong>
+            </div>
+          ))}
           <div>
             <span>ETL Reconciliation Script</span>
             <strong>bi-dashboard/reconciliation.py</strong>
@@ -272,7 +313,7 @@ export default function SystemMonitoring({ subView = "system-etl", currentUser, 
       </div>
 
       {/* System Configuration Reference */}
-      {subView === "system-config" && (
+      {(
         <div className="sa-card">
           <div className="sa-card-header">
             <div>

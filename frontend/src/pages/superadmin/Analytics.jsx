@@ -1,7 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Database, Download, Info } from "lucide-react";
-import { ChartCard, ErrorState, LoadingSpinner } from "../../components/superadmin/SuperAdminUI";
-import { unwrapList, wbcApi } from "../../services/wbcApi";
+import { Activity, Building2, Database, Download, Users } from "lucide-react";
+import {
+  ChartCard,
+  DataTable,
+  ErrorState,
+  LoadingSpinner,
+  StatCard,
+} from "../../components/superadmin/SuperAdminUI";
+import { wbcApi } from "../../services/wbcApi";
+
+const fmt = (n) => Number(n ?? 0).toLocaleString();
+
+function formatDateTime(value) {
+  if (!value) return "Never loaded";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+}
 
 function downloadCsv(filename, headers, rows) {
   const escape = (val) => `"${String(val ?? "").replace(/"/g, '""')}"`;
@@ -18,191 +32,137 @@ function downloadCsv(filename, headers, rows) {
 }
 
 export default function Analytics({ subView = "analytics-overview", refreshSignal }) {
+  const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
-  const [reports, setReports] = useState({
-    prisonerOverview: null,
-    cellOccupancy: null,
-    prisonerClassification: null,
-    admissionTrends: null,
-    visitationSummary: null,
-    assignmentSummary: null,
-  });
-  const [assignments, setAssignments] = useState([]);
-  const [prisoners, setPrisoners] = useState([]);
-  const [cells, setCells] = useState([]);
+  const invalidRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);
 
-  const loadAnalytics = useCallback(async () => {
+  const load = useCallback(async () => {
+    if (invalidRange) return;
     setLoading(true);
     setError("");
     try {
-      const results = await Promise.allSettled([
-        wbcApi.reports.prisonerOverview(),
-        wbcApi.reports.cellOccupancy(),
-        wbcApi.reports.prisonerClassification(),
-        wbcApi.reports.admissionTrends(),
-        wbcApi.reports.visitationSummary(),
-        wbcApi.reports.assignmentSummary(),
-        wbcApi.cellAssignments.getAll(),
-        wbcApi.prisoners.getAll(),
-        wbcApi.cells.getAll(),
-      ]);
-
-      const val = (i) => (results[i].status === "fulfilled" ? results[i].value : null);
-
-      setReports({
-        prisonerOverview: val(0),
-        cellOccupancy: val(1),
-        prisonerClassification: val(2),
-        admissionTrends: val(3),
-        visitationSummary: val(4),
-        assignmentSummary: val(5),
-      });
-      setAssignments(unwrapList(val(6)));
-      setPrisoners(unwrapList(val(7)));
-      setCells(unwrapList(val(8)));
-
-      if (results.every((r) => r.status === "rejected")) {
-        setError(results[0].reason?.message || "Unable to load analytical report endpoints.");
-      }
+      // Filtering happens in the warehouse query, not in the browser.
+      setData(await wbcApi.warehouse.analytics({ from: dateFrom, to: dateTo }));
     } catch (err) {
-      setError(err.message || "Failed to load analytics.");
+      setError(err.message || "Unable to load warehouse analytics.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dateFrom, dateTo, invalidRange]);
 
   useEffect(() => {
-    loadAnalytics();
-  }, [loadAnalytics, refreshSignal]);
+    load();
+  }, [load, refreshSignal]);
 
-  const filteredAssignments = useMemo(() => {
-    return assignments.filter((a) => {
-      const raw = a.assignedAt ?? a.AssignedAt;
-      if (!raw) return true;
-      const iso = String(raw).slice(0, 10);
-      if (dateFrom && iso < dateFrom) return false;
-      if (dateTo && iso > dateTo) return false;
-      return true;
-    });
-  }, [assignments, dateFrom, dateTo]);
+  const monthly = useMemo(() => data?.monthly ?? [], [data]);
+  const classification = useMemo(() => data?.classification ?? [], [data]);
+  const cellActivity = useMemo(() => data?.cellActivity ?? [], [data]);
+  const kpis = data?.kpis ?? {};
 
-  // 1. Monthly Assignment Trends (mirrors vw_monthlyassignmenttrends)
-  const monthlyTrends = useMemo(() => {
-    const map = new Map();
-    filteredAssignments.forEach((a) => {
-      const raw = a.assignedAt ?? a.AssignedAt;
-      if (!raw) return;
-      const d = new Date(raw);
-      if (Number.isNaN(d.getTime())) return;
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const cur = map.get(key) || { month: key, total: 0, active: 0, released: 0 };
-      cur.total += 1;
-      if (a.releasedAt || a.ReleasedAt) cur.released += 1;
-      else cur.active += 1;
-      map.set(key, cur);
-    });
-    return Array.from(map.values()).sort((a, b) => a.month.localeCompare(b.month));
-  }, [filteredAssignments]);
+  const filteredEvents = useMemo(
+    () => monthly.reduce((sum, m) => sum + Number(m.total || 0), 0),
+    [monthly]
+  );
+  const maxMonthly = Math.max(1, ...monthly.map((m) => Number(m.total) || 0));
+  const maxClass = Math.max(1, ...classification.map((c) => Number(c.total) || 0));
 
-  // 2. Assignment by Classification (mirrors vw_assignmentbyclassification)
-  const byClassification = useMemo(() => {
-    const pClassMap = new Map();
-    prisoners.forEach((p) => {
-      pClassMap.set(p.prisonerID ?? p.prisonerId ?? p.id, p.securityClassification || "Unclassified");
-    });
-    const counts = new Map();
-    filteredAssignments.forEach((a) => {
-      const cls = pClassMap.get(a.prisonerID ?? a.prisonerId) || "Unclassified";
-      counts.set(cls, (counts.get(cls) || 0) + 1);
-    });
-    return Array.from(counts.entries()).map(([classification, count]) => ({ classification, count }));
-  }, [filteredAssignments, prisoners]);
-
-  // 3. Cell Assignment Activity (mirrors vw_cellassignmentactivity)
-  const cellActivity = useMemo(() => {
-    const cellMap = new Map();
-    cells.forEach((c) => {
-      cellMap.set(c.cellID ?? c.cellId ?? c.id, c);
-    });
-    const agg = new Map();
-    filteredAssignments.forEach((a) => {
-      const cid = a.cellID ?? a.cellId;
-      const cell = cellMap.get(cid);
-      const cur = agg.get(cid) || {
-        cellId: cid,
-        cellNumber: cell?.cellNumber || `Cell #${cid}`,
-        securityLevel: cell?.securityLevel || "—",
-        capacity: cell?.capacity ?? "—",
-        totalEvents: 0,
-        activeCount: 0,
-        releasedCount: 0,
-      };
-      cur.totalEvents += 1;
-      if (a.releasedAt || a.ReleasedAt) cur.releasedCount += 1;
-      else cur.activeCount += 1;
-      agg.set(cid, cur);
-    });
-    return Array.from(agg.values())
-      .sort((a, b) => b.totalEvents - a.totalEvents)
-      .slice(0, 15);
-  }, [filteredAssignments, cells]);
-
-  const exportMonthlyCsv = () => {
+  const exportMonthlyCsv = () =>
     downloadCsv(
       "wbc-monthly-assignment-trends.csv",
       ["Month", "Total Assignment Events", "Currently Active", "Released"],
-      monthlyTrends.map((r) => [r.month, r.total, r.active, r.released])
+      monthly.map((r) => [r.yearMonth, r.total, r.active, r.released])
     );
-  };
 
-  const exportCellActivityCsv = () => {
+  const exportClassificationCsv = () =>
+    downloadCsv(
+      "wbc-assignments-by-classification.csv",
+      ["Classification", "Total Assignment Events", "Active", "Released"],
+      classification.map((r) => [r.classification, r.total, r.active, r.released])
+    );
+
+  const exportCellActivityCsv = () =>
     downloadCsv(
       "wbc-cell-assignment-activity.csv",
-      ["Cell ID", "Cell Number", "Security Level", "Capacity", "Total Events", "Active", "Released"],
+      ["Cell Number", "Security Level", "Capacity", "Total Events", "Active", "Released", "Avg Days Held"],
       cellActivity.map((r) => [
-        r.cellId,
         r.cellNumber,
         r.securityLevel,
         r.capacity,
-        r.totalEvents,
-        r.activeCount,
-        r.releasedCount,
+        r.assignments,
+        r.active,
+        r.released,
+        r.avgDaysHeld,
       ])
     );
-  };
 
-  if (loading) return <LoadingSpinner label="Aggregating reports and analytical views..." />;
-  if (error) return <ErrorState message={error} onRetry={loadAnalytics} />;
+  // First load only; later reloads (date change / refresh) keep the page on screen.
+  if (loading && !data) return <LoadingSpinner label="Loading data warehouse analytics..." />;
+  if (error && !data) return <ErrorState title="Warehouse Unavailable" message={error} onRetry={load} />;
+  if (!data) return null;
+
+  const show = (...views) => subView === "analytics-overview" || subView === "analytics-export" || views.includes(subView);
 
   return (
     <div className="sa-stack">
       <div className="sa-banner sa-banner-info">
-        <Info size={16} />
+        <Database size={16} />
         <span>
-          <strong>Data Warehouse Integration Note:</strong> Warehouse views{" "}
-          <code>vw_monthlyassignmenttrends</code>, <code>vw_assignmentbyclassification</code>, and{" "}
-          <code>vw_cellassignmentactivity</code> reside in <code>wbc_warehouse</code> (queried by Python{" "}
-          <code>bi-dashboard/queries.py</code>). Until a dedicated C# Warehouse proxy controller is exposed, these charts compute identical event-grain aggregations directly from live <code>/api/CellAssignments</code> and <code>/api/Reports/*</code> endpoints without fabricating historical snapshots.
+          <strong>Source:</strong> <code>{data.source}</code> via <code>/api/warehouse/analytics</code> (read-only,
+          Super Admin only). Generated {formatDateTime(data.generatedAtUtc)}.
         </span>
       </div>
 
-      {/* Date Filter & Export Bar */}
+      {error && (
+        <div className="sa-banner sa-banner-warn" role="alert">
+          <span>
+            {error}{" "}
+            <button type="button" className="sa-btn sa-btn-ghost" onClick={load}>
+              Retry
+            </button>
+          </span>
+        </div>
+      )}
+
+      <div className="sa-kpi-grid">
+        <StatCard title="Prisoners (warehouse)" value={fmt(kpis.prisoners)} icon={Users} accent="blue" />
+        <StatCard
+          title="Cells"
+          value={fmt(kpis.cells)}
+          subtitle={`Total capacity ${fmt(kpis.capacity)}`}
+          icon={Building2}
+          accent="green"
+        />
+        <StatCard title="Active Assignments" value={fmt(kpis.activeAssignments)} icon={Activity} accent="amber" />
+        <StatCard title="Released Assignments" value={fmt(kpis.releasedAssignments)} icon={Activity} accent="blue" />
+      </div>
+
       <div className="sa-card">
         <div className="sa-card-header">
           <div>
             <h3>Analytical Filter & Export Controls</h3>
-            <p className="sa-card-sub">Filter assignment event series by AssignedAt date range and export CSV reports.</p>
+            <p className="sa-card-sub">
+              Filter assignment events by AssignedAt date range (applied in the warehouse query) and export CSV reports.
+              KPI cards above are always all-time.
+            </p>
           </div>
           <div className="sa-row-actions">
-            <button type="button" className="sa-btn sa-btn-secondary" onClick={exportMonthlyCsv}>
-              <Download size={15} /> Export Monthly Trends CSV
+            <button type="button" className="sa-btn sa-btn-secondary" onClick={exportMonthlyCsv} disabled={!monthly.length}>
+              <Download size={15} /> Monthly Trends CSV
             </button>
-            <button type="button" className="sa-btn sa-btn-primary" onClick={exportCellActivityCsv}>
-              <Download size={15} /> Export Cell Activity CSV
+            <button
+              type="button"
+              className="sa-btn sa-btn-secondary"
+              onClick={exportClassificationCsv}
+              disabled={!classification.length}
+            >
+              <Download size={15} /> Classification CSV
+            </button>
+            <button type="button" className="sa-btn sa-btn-primary" onClick={exportCellActivityCsv} disabled={!cellActivity.length}>
+              <Download size={15} /> Cell Activity CSV
             </button>
           </div>
         </div>
@@ -211,11 +171,11 @@ export default function Analytics({ subView = "analytics-overview", refreshSigna
           <div className="sa-toolbar-filters">
             <label className="sa-filter-group">
               <span>From Date</span>
-              <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+              <input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} />
             </label>
             <label className="sa-filter-group">
               <span>To Date</span>
-              <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+              <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} />
             </label>
             {(dateFrom || dateTo) && (
               <button
@@ -231,73 +191,83 @@ export default function Analytics({ subView = "analytics-overview", refreshSigna
             )}
           </div>
           <div className="sa-muted-xs">
-            Filtered Assignment Events: <strong>{filteredAssignments.length.toLocaleString()}</strong>
+            {invalidRange ? (
+              <strong>“From” must be on or before “To”.</strong>
+            ) : loading ? (
+              "Updating…"
+            ) : (
+              <>
+                Filtered Assignment Events: <strong>{fmt(filteredEvents)}</strong>
+              </>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 1. Monthly Assignment Trends */}
-      {(subView === "analytics-overview" || subView === "analytics-monthly" || subView === "analytics-export") && (
+      {show("analytics-monthly") && (
         <ChartCard
-          title="Monthly Cell Assignment Trends (vw_monthlyassignmenttrends)"
-          subtitle="Event counts grouped by assignment month"
-          badge={`${monthlyTrends.length} Month(s)`}
+          title="Monthly Cell Assignment Trends"
+          subtitle="Assignment events grouped by AssignedAt month (FactCellAssignment)"
+          badge={`${monthly.length} Month(s)`}
         >
-          {monthlyTrends.length === 0 ? (
-            <p className="sa-muted">No assignment events found in the selected date range.</p>
-          ) : (
-            <div className="sa-table-wrap">
-              <table className="sa-table">
-                <thead>
-                  <tr>
-                    <th>Year-Month</th>
-                    <th>Total Assignment Events</th>
-                    <th>Active (Unreleased)</th>
-                    <th>Released</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {monthlyTrends.map((row) => (
-                    <tr key={row.month}>
-                      <td>
-                        <strong>{row.month}</strong>
-                      </td>
-                      <td>{row.total.toLocaleString()}</td>
-                      <td>{row.active.toLocaleString()}</td>
-                      <td>{row.released.toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {monthly.length > 0 && (
+            <div className="sa-bar-chart">
+              {monthly.map((m) => (
+                <div key={m.yearMonth} className="sa-bar-col">
+                  <span className="sa-bar-num">{fmt(m.total)}</span>
+                  <div className="sa-bar-track">
+                    <div
+                      className="sa-bar-fill"
+                      style={{ height: `${Math.max(8, Math.round(((Number(m.total) || 0) / maxMonthly) * 100))}%` }}
+                      title={`${m.yearMonth}: ${fmt(m.total)} events (${fmt(m.active)} active, ${fmt(m.released)} released)`}
+                    />
+                  </div>
+                  <span className="sa-bar-label">{m.yearMonth}</span>
+                </div>
+              ))}
             </div>
           )}
+          <DataTable
+            keyField="yearMonth"
+            rows={monthly}
+            emptyTitle="No assignment events"
+            emptyDescription="No assignment events found in the selected date range."
+            columns={[
+              { key: "yearMonth", header: "Year-Month", render: (r) => <strong>{r.yearMonth}</strong> },
+              { key: "total", header: "Total Events", render: (r) => fmt(r.total) },
+              { key: "active", header: "Active (Unreleased)", render: (r) => fmt(r.active) },
+              { key: "released", header: "Released", render: (r) => fmt(r.released) },
+            ]}
+          />
+          <div className="sa-chart-note">
+            The warehouse fact table records assignment events, not daily historical occupancy snapshots.
+          </div>
         </ChartCard>
       )}
 
-      {/* 2. Assignment Distribution by Classification */}
-      {(subView === "analytics-overview" || subView === "analytics-classification" || subView === "analytics-export") && (
+      {show("analytics-classification") && (
         <ChartCard
-          title="Assignments by Prisoner Classification (vw_assignmentbyclassification)"
+          title="Assignments by Prisoner Classification"
           subtitle="Distribution of assignment events across security classifications"
-          badge="Classification Breakdown"
+          badge={`${classification.length} Classification(s)`}
         >
-          {byClassification.length === 0 ? (
-            <p className="sa-muted">No classification assignment data available.</p>
+          {classification.length === 0 ? (
+            <p className="sa-muted">No classification assignment data for the selected date range.</p>
           ) : (
             <div className="sa-horiz-bars">
-              {byClassification.map((row) => {
-                const total = filteredAssignments.length || 1;
-                const pct = Math.round((row.count / total) * 100);
+              {classification.map((row) => {
+                const value = Number(row.total) || 0;
+                const pct = filteredEvents ? Math.round((value / filteredEvents) * 100) : 0;
                 return (
                   <div key={row.classification} className="sa-hbar-row">
                     <div className="sa-hbar-meta">
                       <strong>{row.classification}</strong>
                       <span>
-                        {row.count.toLocaleString()} events ({pct}%)
+                        {fmt(value)} events ({pct}%) · {fmt(row.active)} active
                       </span>
                     </div>
                     <div className="sa-hbar-track">
-                      <div className="sa-hbar-fill" style={{ width: `${pct}%` }} />
+                      <div className="sa-hbar-fill" style={{ width: `${Math.round((value / maxClass) * 100)}%` }} />
                     </div>
                   </div>
                 );
@@ -307,69 +277,53 @@ export default function Analytics({ subView = "analytics-overview", refreshSigna
         </ChartCard>
       )}
 
-      {/* 3. Cell Assignment Activity */}
-      {(subView === "analytics-overview" || subView === "analytics-cell-activity" || subView === "analytics-export") && (
+      {show("analytics-cell-activity") && (
         <ChartCard
-          title="Top Cell Assignment Activity (vw_cellassignmentactivity)"
-          subtitle="Most active housing units ranked by total recorded assignment events"
-          badge="Top 15 Cells"
+          title="Top Cell Assignment Activity"
+          subtitle="Most active housing units ranked by assignment events and average time held"
+          badge="Top 20 Cells"
         >
-          <div className="sa-table-wrap">
-            <table className="sa-table">
-              <thead>
-                <tr>
-                  <th>Cell Number</th>
-                  <th>Security Level</th>
-                  <th>Capacity</th>
-                  <th>Total Assignment Events</th>
-                  <th>Active Occupants</th>
-                  <th>Released Events</th>
-                </tr>
-              </thead>
-              <tbody>
-                {cellActivity.map((c) => (
-                  <tr key={c.cellId}>
-                    <td>
-                      <strong>{c.cellNumber}</strong>
-                    </td>
-                    <td>{c.securityLevel}</td>
-                    <td>{c.capacity}</td>
-                    <td>{c.totalEvents}</td>
-                    <td>{c.activeCount}</td>
-                    <td>{c.releasedCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            keyField="cellNumber"
+            rows={cellActivity}
+            emptyTitle="No cell activity"
+            emptyDescription="No assignment events found in the selected date range."
+            columns={[
+              { key: "cellNumber", header: "Cell Number", render: (r) => <strong>{r.cellNumber}</strong> },
+              { key: "securityLevel", header: "Security Level" },
+              { key: "capacity", header: "Capacity" },
+              { key: "assignments", header: "Total Events", render: (r) => fmt(r.assignments) },
+              { key: "active", header: "Active Occupants", render: (r) => fmt(r.active) },
+              { key: "released", header: "Released Events", render: (r) => fmt(r.released) },
+              { key: "avgDaysHeld", header: "Avg Days Held", render: (r) => r.avgDaysHeld ?? "—" },
+            ]}
+          />
         </ChartCard>
       )}
 
-      {/* Raw ReportsController Endpoint Status */}
-      <div className="sa-card">
-        <div className="sa-card-header">
-          <div>
-            <h3>ReportsController Endpoint Verification</h3>
-            <p className="sa-card-sub">Live responses from the 6 ASP.NET Core reporting endpoints.</p>
-          </div>
-          <Database size={18} className="sa-text-primary" />
-        </div>
-        <div className="sa-mini-stats">
-          {[
-            ["/api/Reports/prisoner-overview", reports.prisonerOverview],
-            ["/api/Reports/cell-occupancy", reports.cellOccupancy],
-            ["/api/Reports/prisoner-classification", reports.prisonerClassification],
-            ["/api/Reports/admission-trends", reports.admissionTrends],
-            ["/api/Reports/visitation-summary", reports.visitationSummary],
-            ["/api/Reports/assignment-summary", reports.assignmentSummary],
-          ].map(([ep, payload]) => (
-            <div key={ep}>
-              <span className="sa-mono">{ep}</span>
-              <strong>{payload ? "Connected (200 OK)" : "No payload / Unavailable"}</strong>
-            </div>
-          ))}
-        </div>
-      </div>
+      {(
+        <ChartCard title="Gender Distribution" subtitle="Warehouse prisoner dimension (not date-filtered)">
+          <DataTable
+            keyField="gender"
+            rows={data.gender || []}
+            columns={[
+              { key: "gender", header: "Gender", render: (r) => <strong>{r.gender}</strong> },
+              { key: "total", header: "Prisoners", render: (r) => fmt(r.total) },
+            ]}
+          />
+        </ChartCard>
+      )}
+
+      <ChartCard title="Data Freshness" subtitle="Last successful ETL load per source table (ETLControl)">
+        <DataTable
+          keyField="sourceTable"
+          rows={data.etl || []}
+          columns={[
+            { key: "sourceTable", header: "Source Table" },
+            { key: "lastSuccessfulLoad", header: "Last Successful Load", render: (r) => formatDateTime(r.lastSuccessfulLoad) },
+          ]}
+        />
+      </ChartCard>
     </div>
   );
 }

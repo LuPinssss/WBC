@@ -200,7 +200,7 @@ export default function Dashboard({ subView = "dashboard-overview", onNavigate, 
             icon={CheckCircle2}
             accent="blue"
             loading={loading}
-            onClick={() => onNavigate("prisoners-status")}
+            onClick={() => onNavigate("prisoners-records")}
           />
           <DashboardCard
             title="Total Cells"
@@ -218,7 +218,7 @@ export default function Dashboard({ subView = "dashboard-overview", onNavigate, 
             icon={AlertTriangle}
             accent="amber"
             loading={loading}
-            onClick={() => onNavigate("cells-occupancy")}
+            onClick={() => onNavigate("cells-records")}
           />
           <DashboardCard
             title="Available Cells"
@@ -227,7 +227,7 @@ export default function Dashboard({ subView = "dashboard-overview", onNavigate, 
             icon={DoorOpen}
             accent="green"
             loading={loading}
-            onClick={() => onNavigate("cells-availability")}
+            onClick={() => onNavigate("cells-records")}
           />
           <DashboardCard
             title="Total Visitors"

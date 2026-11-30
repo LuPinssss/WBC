@@ -28,22 +28,15 @@ export const SUPERADMIN_NAV_SECTIONS = [
     id: "sec-dashboard",
     title: "A. Dashboard",
     icon: LayoutDashboard,
-    items: [
-      { key: "dashboard-overview", label: "Overview" },
-      { key: "dashboard-stats", label: "Operational Statistics" },
-      { key: "dashboard-activity", label: "System Activity" },
-    ],
+    items: [{ key: "dashboard-overview", label: "Overview" }],
   },
   {
     id: "sec-users",
-    title: "B. User & Access Management",
+    title: "B. User & Access",
     icon: Users,
     items: [
       { key: "users-list", label: "User Management" },
-      { key: "roles-list", label: "Role Management" },
-      { key: "roles-permissions", label: "Permission Management" },
-      { key: "users-status", label: "Account Status" },
-      { key: "users-login-activity", label: "Login Activity" },
+      { key: "roles-list", label: "Roles & Permissions" },
     ],
   },
   {
@@ -52,9 +45,7 @@ export const SUPERADMIN_NAV_SECTIONS = [
     icon: Scale,
     items: [
       { key: "prisoners-records", label: "Prisoner Records" },
-      { key: "prisoners-classifications", label: "Prisoner Classifications" },
       { key: "prisoners-sentences", label: "Prisoner Sentences" },
-      { key: "prisoners-status", label: "Prisoner Status" },
     ],
   },
   {
@@ -64,8 +55,6 @@ export const SUPERADMIN_NAV_SECTIONS = [
     items: [
       { key: "cells-records", label: "Cell Records" },
       { key: "cells-assignments", label: "Cell Assignments" },
-      { key: "cells-occupancy", label: "Cell Occupancy" },
-      { key: "cells-availability", label: "Cell Availability" },
     ],
   },
   {
@@ -75,18 +64,13 @@ export const SUPERADMIN_NAV_SECTIONS = [
     items: [
       { key: "separation-restrictions", label: "Separation Restrictions" },
       { key: "separation-conflicts", label: "Conflict Records" },
-      { key: "separation-history", label: "Restriction History" },
     ],
   },
   {
     id: "sec-visitors",
     title: "F. Visitor Management",
     icon: UserCheck,
-    items: [
-      { key: "visitors-records", label: "Visitor Records" },
-      { key: "visitors-verification", label: "Visitor Verification" },
-      { key: "visitors-id", label: "Visitor ID Management" },
-    ],
+    items: [{ key: "visitors-records", label: "Visitor Records" }],
   },
   {
     id: "sec-visitation",
@@ -95,9 +79,6 @@ export const SUPERADMIN_NAV_SECTIONS = [
     items: [
       { key: "visitation-all", label: "Visit Appointments" },
       { key: "visitation-pending", label: "Pending Approvals" },
-      { key: "visitation-approved", label: "Approved Appointments" },
-      { key: "visitation-rejected", label: "Rejected Appointments" },
-      { key: "visitation-history", label: "Visitation History" },
     ],
   },
   {
@@ -106,11 +87,7 @@ export const SUPERADMIN_NAV_SECTIONS = [
     icon: BarChart3,
     items: [
       { key: "analytics-warehouse", label: "Warehouse BI" },
-      { key: "analytics-overview", label: "Operational Overview" },
-      { key: "analytics-monthly", label: "Monthly Assignment Trends" },
-      { key: "analytics-classification", label: "Assignment by Classification" },
-      { key: "analytics-cell-activity", label: "Cell Assignment Activity" },
-      { key: "analytics-export", label: "Reports and Export" },
+      { key: "analytics-overview", label: "Operational Analytics" },
     ],
   },
   {
@@ -120,8 +97,7 @@ export const SUPERADMIN_NAV_SECTIONS = [
     items: [
       { key: "system-audit", label: "Audit Logs" },
       { key: "system-security", label: "Security Monitoring" },
-      { key: "system-config", label: "System Configuration" },
-      { key: "system-etl", label: "Database and ETL Monitoring" },
+      { key: "system-config", label: "System Status & Config" },
     ],
   },
   {

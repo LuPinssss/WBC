@@ -1,0 +1,631 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { KeyRound, Lock, Plus, ShieldCheck, UserCheck, UserX } from "lucide-react";
+import {
+  ConfirmationModal,
+  DataTable,
+  DetailsModal,
+  FilterDropdown,
+  SearchBar,
+  StatusBadge,
+} from "../../components/superadmin/SuperAdminUI";
+import { unwrapList, wbcApi } from "../../services/wbcApi";
+
+const ROLE_OPTIONS = ["Super Admin", "Administrator", "Personnel", "Visitor"];
+
+export default function UserManagement({ subView = "users-list", currentUser, globalSearch = "", refreshSignal }) {
+  const [users, setUsers] = useState([]);
+  const [roles, setRoles] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [search, setSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
+
+  const [selectedUser, setSelectedUser] = useState(null);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState(null);
+  const [form, setForm] = useState({
+    fullName: "",
+    email: "",
+    password: "",
+    roleName: "Personnel",
+    isActive: true,
+  });
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const [confirmAction, setConfirmAction] = useState(null);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [newPassword, setNewPassword] = useState("");
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [usersRes, rolesRes] = await Promise.allSettled([
+        wbcApi.users.getAll(),
+        wbcApi.roles.getAll(),
+      ]);
+      if (usersRes.status === "rejected") {
+        throw usersRes.reason;
+      }
+      setUsers(unwrapList(usersRes.value));
+      if (rolesRes.status === "fulfilled") {
+        setRoles(unwrapList(rolesRes.value));
+      }
+    } catch (err) {
+      setError(err.message || "Failed to load user accounts.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData, refreshSignal]);
+
+  const effectiveSearch = (search || globalSearch).trim().toLowerCase();
+
+  const normalizedUsers = useMemo(() => {
+    return users.map((u) => {
+      const id = u.userID ?? u.userId ?? u.id;
+      const fullName =
+        u.fullName || [u.firstName, u.lastName].filter(Boolean).join(" ") || u.username || u.email || `User #${id}`;
+      const roleName = u.roleName || u.role?.roleName || roles.find((r) => (r.roleID ?? r.id) === u.roleID)?.roleName || "Unknown";
+      const isActive = u.isActive !== undefined ? Boolean(u.isActive) : String(u.status || "Active").toLowerCase() === "active";
+      const lockoutEnd = u.lockoutEnd ? new Date(u.lockoutEnd) : null;
+      const isLocked = lockoutEnd && lockoutEnd.getTime() > Date.now();
+      const failedAttempts = Number(u.failedLoginAttempts ?? u.accessFailedCount ?? 0);
+
+      return {
+        ...u,
+        _id: id,
+        _fullName: fullName,
+        _roleName: roleName,
+        _isActive: isActive,
+        _isLocked: isLocked,
+        _lockoutEnd: lockoutEnd,
+        _failedAttempts: failedAttempts,
+      };
+    });
+  }, [users, roles]);
+
+  const filteredUsers = useMemo(() => {
+    return normalizedUsers.filter((u) => {
+      if (subView === "users-login-activity" && u._failedAttempts === 0 && !u._isLocked && !u.lastLoginAt) {
+        // Still allow viewing all users if none have explicit login counters
+      }
+      if (roleFilter !== "All" && u._roleName !== roleFilter) return false;
+      if (statusFilter === "Active" && !u._isActive) return false;
+      if (statusFilter === "Inactive" && u._isActive) return false;
+      if (statusFilter === "Locked" && !u._isLocked) return false;
+      if (effectiveSearch) {
+        const hay = `${u._id} ${u._fullName} ${u.email || ""} ${u._roleName}`.toLowerCase();
+        if (!hay.includes(effectiveSearch)) return false;
+      }
+      return true;
+    });
+  }, [normalizedUsers, roleFilter, statusFilter, effectiveSearch, subView]);
+
+  const isCurrentSelf = (u) => {
+    if (!currentUser) return false;
+    if (currentUser.userId && Number(u._id) === Number(currentUser.userId)) return true;
+    if (currentUser.email && u.email && u.email.toLowerCase() === currentUser.email.toLowerCase()) return true;
+    return false;
+  };
+
+  const openCreateModal = () => {
+    setEditingUser(null);
+    setForm({
+      fullName: "",
+      email: "",
+      password: "",
+      roleName: "Personnel",
+      isActive: true,
+    });
+    setFormError("");
+    setEditorOpen(true);
+  };
+
+  const openEditModal = (u) => {
+    setEditingUser(u);
+    setForm({
+      fullName: u._fullName,
+      email: u.email || "",
+      password: "",
+      roleName: u._roleName,
+      isActive: u._isActive,
+    });
+    setFormError("");
+    setEditorOpen(true);
+  };
+
+  const handleSaveUser = async (e) => {
+    e.preventDefault();
+    setFormError("");
+
+    if (!form.fullName.trim() || !form.email.trim()) {
+      setFormError("Full name and email address are required.");
+      return;
+    }
+
+    if (!editingUser) {
+      // Enforce documented backend password policy (8+ chars, upper, lower, digit, special)
+      const pw = form.password;
+      const validPw =
+        pw.length >= 8 &&
+        /[A-Z]/.test(pw) &&
+        /[a-z]/.test(pw) &&
+        /[0-9]/.test(pw) &&
+        /[^A-Za-z0-9]/.test(pw);
+      if (!validPw) {
+        setFormError(
+          "Password must be at least 8 characters and include uppercase, lowercase, number, and special character."
+        );
+        return;
+      }
+    }
+
+    if (editingUser && isCurrentSelf(editingUser) && form.roleName !== "Super Admin") {
+      setFormError("Safety rule: You cannot downgrade your own Super Admin role.");
+      return;
+    }
+
+    const matchedRole = roles.find((r) => r.roleName === form.roleName);
+    const payload = {
+      fullName: form.fullName.trim(),
+      email: form.email.trim(),
+      roleID: matchedRole ? matchedRole.roleID ?? matchedRole.id : undefined,
+      roleName: form.roleName,
+      isActive: form.isActive,
+      ...(editingUser ? {} : { password: form.password }),
+    };
+
+    setSaving(true);
+    try {
+      if (editingUser) {
+        await wbcApi.users.update(editingUser._id, payload);
+        setNotice(`Updated account for ${form.fullName.trim()}.`);
+      } else {
+        await wbcApi.users.create(payload);
+        setNotice(`Created new ${form.roleName} account for ${form.fullName.trim()}.`);
+      }
+      setEditorOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err.message || "Failed to save user account.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmStatusChange = async () => {
+    if (!confirmAction) return;
+    setSaving(true);
+    try {
+      if (confirmAction.type === "deactivate") {
+        await wbcApi.users.deactivate(confirmAction.user._id);
+        setNotice(`Deactivated account: ${confirmAction.user._fullName}.`);
+      } else {
+        await wbcApi.users.activate(confirmAction.user._id);
+        setNotice(`Activated account: ${confirmAction.user._fullName}.`);
+      }
+      setConfirmAction(null);
+      await loadData();
+    } catch (err) {
+      setError(err.message || "Account status update failed.");
+      setConfirmAction(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePasswordReset = async (e) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    const validPw =
+      newPassword.length >= 8 &&
+      /[A-Z]/.test(newPassword) &&
+      /[a-z]/.test(newPassword) &&
+      /[0-9]/.test(newPassword) &&
+      /[^A-Za-z0-9]/.test(newPassword);
+    if (!validPw) {
+      setFormError("New password must be 8+ chars with uppercase, lowercase, number, and special character.");
+      return;
+    }
+
+    setSaving(true);
+    setFormError("");
+    try {
+      await wbcApi.users.resetPassword(resetTarget._id, { newPassword });
+      setNotice(`Password reset completed for ${resetTarget._fullName}.`);
+      setResetTarget(null);
+      setNewPassword("");
+    } catch (err) {
+      setFormError(
+        err.status === 404 || err.status === 405
+          ? "Endpoint POST /api/Users/{id}/reset-password is not exposed by the current backend build."
+          : err.message || "Password reset failed."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="sa-stack">
+      {notice && (
+        <div className="sa-banner sa-banner-success" role="status">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice("")}>
+            ×
+          </button>
+        </div>
+      )}
+
+      <div className="sa-card">
+        <div className="sa-card-header">
+          <div>
+            <h3>
+              {subView === "users-login-activity"
+                ? "Login & Lockout Activity"
+                : subView === "users-status"
+                ? "Account Status & Lockouts"
+                : "System User Accounts"}
+            </h3>
+            <p className="sa-card-sub">
+              Manage Super Admin, Administrator, Personnel, and Visitor accounts enforced via UsersController.
+            </p>
+          </div>
+          <button type="button" className="sa-btn sa-btn-primary" onClick={openCreateModal}>
+            <Plus size={16} /> Create User Account
+          </button>
+        </div>
+
+        {/* Summary Strip */}
+        <div className="sa-mini-stats">
+          <div>
+            <span>Total Accounts</span>
+            <strong>{normalizedUsers.length}</strong>
+          </div>
+          <div>
+            <span>Active Accounts</span>
+            <strong>{normalizedUsers.filter((u) => u._isActive).length}</strong>
+          </div>
+          <div>
+            <span>Deactivated</span>
+            <strong>{normalizedUsers.filter((u) => !u._isActive).length}</strong>
+          </div>
+          <div>
+            <span>Currently Locked Out</span>
+            <strong>{normalizedUsers.filter((u) => u._isLocked).length}</strong>
+          </div>
+        </div>
+
+        {/* Toolbar */}
+        <div className="sa-toolbar">
+          <SearchBar
+            value={search}
+            onChange={setSearch}
+            placeholder="Search by name, email, or user ID..."
+          />
+          <div className="sa-toolbar-filters">
+            <FilterDropdown
+              label="Role"
+              value={roleFilter}
+              onChange={setRoleFilter}
+              options={["All", ...ROLE_OPTIONS]}
+            />
+            <FilterDropdown
+              label="Status"
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={["All", "Active", "Inactive", "Locked"]}
+            />
+          </div>
+        </div>
+
+        <DataTable
+          loading={loading}
+          error={error}
+          onRetry={loadData}
+          rows={filteredUsers}
+          keyField="_id"
+          emptyTitle="No matching users found"
+          emptyDescription="Adjust your search query or role/status filters."
+          columns={[
+            { key: "_id", header: "ID", render: (u) => <span className="sa-mono">#{u._id}</span> },
+            {
+              key: "_fullName",
+              header: "User",
+              render: (u) => (
+                <div>
+                  <strong>{u._fullName}</strong>
+                  {isCurrentSelf(u) && <span className="sa-chip sa-chip-self">You</span>}
+                  <div className="sa-muted-xs">{u.email || "No email"}</div>
+                </div>
+              ),
+            },
+            {
+              key: "_roleName",
+              header: "Role",
+              render: (u) => <StatusBadge status={u._roleName} />,
+            },
+            {
+              key: "_isActive",
+              header: "Account Status",
+              render: (u) => (
+                <div className="sa-inline-badges">
+                  <StatusBadge status={u._isActive ? "Active" : "Inactive"} />
+                  {u._isLocked && <StatusBadge status="Locked" />}
+                </div>
+              ),
+            },
+            {
+              key: "lockout",
+              header: "Security / Lockout",
+              render: (u) =>
+                u._isLocked ? (
+                  <span className="sa-text-danger">
+                    <Lock size={13} /> Locked until {u._lockoutEnd.toLocaleTimeString()}
+                  </span>
+                ) : (
+                  <span className="sa-muted-xs">
+                    Failed attempts: {u._failedAttempts} / 5
+                  </span>
+                ),
+            },
+            {
+              key: "actions",
+              header: "Actions",
+              render: (u) => {
+                const self = isCurrentSelf(u);
+                return (
+                  <div className="sa-row-actions">
+                    <button
+                      type="button"
+                      className="sa-btn sa-btn-ghost"
+                      onClick={() => setSelectedUser(u)}
+                    >
+                      Details
+                    </button>
+                    <button
+                      type="button"
+                      className="sa-btn sa-btn-ghost"
+                      onClick={() => openEditModal(u)}
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      className="sa-btn sa-btn-ghost"
+                      onClick={() => {
+                        setResetTarget(u);
+                        setNewPassword("");
+                        setFormError("");
+                      }}
+                      title="Reset Password"
+                    >
+                      <KeyRound size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`sa-btn ${u._isActive ? "sa-btn-danger-outline" : "sa-btn-ghost"}`}
+                      disabled={self}
+                      title={self ? "Cannot deactivate your own Super Admin account" : undefined}
+                      onClick={() =>
+                        setConfirmAction({
+                          type: u._isActive ? "deactivate" : "activate",
+                          user: u,
+                        })
+                      }
+                    >
+                      {u._isActive ? <UserX size={14} /> : <UserCheck size={14} />}
+                    </button>
+                  </div>
+                );
+              },
+            },
+          ]}
+        />
+      </div>
+
+      {/* User Details Modal */}
+      <DetailsModal
+        open={!!selectedUser}
+        title={selectedUser?._fullName || "User Details"}
+        subtitle={`User ID #${selectedUser?._id} · ${selectedUser?._roleName}`}
+        onClose={() => setSelectedUser(null)}
+        footer={
+          <button type="button" className="sa-btn sa-btn-secondary" onClick={() => setSelectedUser(null)}>
+            Close
+          </button>
+        }
+      >
+        {selectedUser && (
+          <div className="sa-detail-grid">
+            <div>
+              <span>User ID</span>
+              <strong>#{selectedUser._id}</strong>
+            </div>
+            <div>
+              <span>Full Name</span>
+              <strong>{selectedUser._fullName}</strong>
+            </div>
+            <div>
+              <span>Email Address</span>
+              <strong>{selectedUser.email || "—"}</strong>
+            </div>
+            <div>
+              <span>Assigned Role</span>
+              <strong>{selectedUser._roleName}</strong>
+            </div>
+            <div>
+              <span>Account Status</span>
+              <StatusBadge status={selectedUser._isActive ? "Active" : "Inactive"} />
+            </div>
+            <div>
+              <span>Lockout State</span>
+              <strong>
+                {selectedUser._isLocked
+                  ? `Locked until ${selectedUser._lockoutEnd.toLocaleString()}`
+                  : `Unlocked (${selectedUser._failedAttempts}/5 failed attempts)`}
+              </strong>
+            </div>
+            <div>
+              <span>Created At</span>
+              <strong>
+                {selectedUser.createdAt ? new Date(selectedUser.createdAt).toLocaleString() : "—"}
+              </strong>
+            </div>
+            <div>
+              <span>Last Updated</span>
+              <strong>
+                {selectedUser.updatedAt ? new Date(selectedUser.updatedAt).toLocaleString() : "—"}
+              </strong>
+            </div>
+          </div>
+        )}
+      </DetailsModal>
+
+      {/* Create / Edit User Modal */}
+      <DetailsModal
+        open={editorOpen}
+        title={editingUser ? `Edit User: ${editingUser._fullName}` : "Create System User"}
+        subtitle="Passwords are hashed via ASP.NET Core PasswordHasher on the server."
+        onClose={() => setEditorOpen(false)}
+      >
+        <form onSubmit={handleSaveUser} className="sa-form">
+          <label className="sa-field">
+            <span>Full Name *</span>
+            <input
+              type="text"
+              required
+              value={form.fullName}
+              onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+              placeholder="e.g., Capt. Elena Navarro"
+            />
+          </label>
+          <label className="sa-field">
+            <span>Email Address *</span>
+            <input
+              type="email"
+              required
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              placeholder="user@wbc-facility.gov"
+            />
+          </label>
+          {!editingUser && (
+            <label className="sa-field">
+              <span>Initial Password *</span>
+              <input
+                type="password"
+                required
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                placeholder="Min 8 chars, upper, lower, digit, symbol"
+              />
+            </label>
+          )}
+          <label className="sa-field">
+            <span>Assigned Role *</span>
+            <select
+              value={form.roleName}
+              disabled={editingUser && isCurrentSelf(editingUser)}
+              onChange={(e) => setForm({ ...form, roleName: e.target.value })}
+            >
+              {ROLE_OPTIONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="sa-checkbox-field">
+            <input
+              type="checkbox"
+              checked={form.isActive}
+              disabled={editingUser && isCurrentSelf(editingUser)}
+              onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+            />
+            <span>Account Active</span>
+          </label>
+
+          {formError && <div className="sa-form-error">{formError}</div>}
+
+          <div className="sa-modal-footer">
+            <button
+              type="button"
+              className="sa-btn sa-btn-secondary"
+              onClick={() => setEditorOpen(false)}
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="sa-btn sa-btn-primary" disabled={saving}>
+              {saving ? "Saving..." : editingUser ? "Save Changes" : "Create Account"}
+            </button>
+          </div>
+        </form>
+      </DetailsModal>
+
+      {/* Reset Password Modal */}
+      <DetailsModal
+        open={!!resetTarget}
+        title={`Reset Password: ${resetTarget?._fullName || ""}`}
+        subtitle="Submits a secure password reset request to the backend."
+        onClose={() => setResetTarget(null)}
+      >
+        <form onSubmit={handlePasswordReset} className="sa-form">
+          <label className="sa-field">
+            <span>New Strong Password *</span>
+            <input
+              type="password"
+              required
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="Min 8 chars, upper, lower, number, special"
+            />
+          </label>
+          {formError && <div className="sa-form-error">{formError}</div>}
+          <div className="sa-modal-footer">
+            <button
+              type="button"
+              className="sa-btn sa-btn-secondary"
+              onClick={() => setResetTarget(null)}
+              disabled={saving}
+            >
+              Cancel
+            </button>
+            <button type="submit" className="sa-btn sa-btn-primary" disabled={saving}>
+              {saving ? "Updating..." : "Reset Password"}
+            </button>
+          </div>
+        </form>
+      </DetailsModal>
+
+      {/* Activation / Deactivation Confirmation */}
+      <ConfirmationModal
+        open={!!confirmAction}
+        title={
+          confirmAction?.type === "deactivate"
+            ? "Deactivate User Account?"
+            : "Activate User Account?"
+        }
+        message={
+          confirmAction?.type === "deactivate"
+            ? `Deactivating "${confirmAction?.user?._fullName}" will immediately invalidate active JWT sessions on their next API request.`
+            : `Restore system access for "${confirmAction?.user?._fullName}"?`
+        }
+        confirmLabel={confirmAction?.type === "deactivate" ? "Deactivate Account" : "Activate Account"}
+        variant={confirmAction?.type === "deactivate" ? "danger" : "primary"}
+        busy={saving}
+        onConfirm={handleConfirmStatusChange}
+        onCancel={() => setConfirmAction(null)}
+      />
+    </div>
+  );
+}

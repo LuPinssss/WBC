@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import Icon from "./Icon";
 import InputField from "./InputField";
@@ -13,17 +14,27 @@ function getRoleFromResponse(data) {
       data?.Role ??
       data?.user?.role ??
       data?.user?.Role ??
+      data?.user?.roleName ??
+      data?.user?.RoleName ??
       ""
   ).trim();
 }
 
-export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
-  const [values, setValues] = useState({ username: "", password: "" });
+export default function LoginForm({
+  onSwitchMode,
+  onSuccess,
+  onLoginSuccess,
+}) {
+  const [values, setValues] = useState({
+    username: "",
+    password: "",
+  });
+
   const [rememberMe, setRememberMe] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
 
-  // Forgot & Reset password state
+  // Forgot and reset password state
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [resetToken, setResetToken] = useState("");
@@ -32,11 +43,17 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotStatus, setForgotStatus] = useState(null);
 
+  // Restore remembered username
   useEffect(() => {
     try {
       const savedLogin = localStorage.getItem(REMEMBER_KEY);
+
       if (savedLogin) {
-        setValues((prev) => ({ ...prev, username: savedLogin }));
+        setValues((prev) => ({
+          ...prev,
+          username: savedLogin,
+        }));
+
         setRememberMe(true);
       }
     } catch {
@@ -46,35 +63,53 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
 
   const handleChange = (event) => {
     const { name, value } = event.target;
-    setValues((current) => ({ ...current, [name]: value }));
+
+    setValues((current) => ({
+      ...current,
+      [name]: value,
+    }));
   };
 
   const handleRememberChange = (event) => {
     const checked = event.target.checked;
+
     setRememberMe(checked);
+
     try {
       if (!checked) {
         localStorage.removeItem(REMEMBER_KEY);
       } else if (values.username.trim()) {
-        localStorage.setItem(REMEMBER_KEY, values.username.trim());
+        localStorage.setItem(
+          REMEMBER_KEY,
+          values.username.trim()
+        );
       }
     } catch {
       // Ignore storage errors
     }
   };
 
+  // Login
   const handleSubmit = async (event) => {
     event.preventDefault();
 
     const error = validateLogin(values);
+
     if (error) {
-      setMessage({ type: "err", text: error });
+      setMessage({
+        type: "err",
+        text: error,
+      });
       return;
     }
 
     const loginId = values.username.trim();
+
     setLoading(true);
-    setMessage({ type: "ok", text: `Signing in as ${loginId}...` });
+    setMessage({
+      type: "ok",
+      text: `Signing in as ${loginId}...`,
+    });
 
     try {
       const { data } = await apiRequest("/auth/login", {
@@ -85,17 +120,43 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
         }),
       });
 
+      const userData = data?.user ?? data;
       const role = getRoleFromResponse(data);
       const normalizedRole = role.toLowerCase();
 
-      if (!normalizedRole) {
-        setMessage({
-          type: "err",
-          text: "Login succeeded, but no account role was returned.",
-        });
-        return;
+      const token =
+        data?.token ??
+        data?.Token ??
+        data?.accessToken ??
+        data?.jwt ??
+        userData?.token ??
+        userData?.Token ??
+        "";
+
+      if (!token) {
+        throw new Error(
+          "Server did not return an authentication token."
+        );
       }
 
+      if (!normalizedRole) {
+        throw new Error(
+          "Login succeeded, but no account role was returned."
+        );
+      }
+
+      const sessionPayload = {
+        ...userData,
+        ...data,
+        role,
+        token,
+        rememberMe,
+      };
+
+      // Save session
+      setAuthSession(sessionPayload);
+
+      // Remember username, never password
       try {
         if (rememberMe) {
           localStorage.setItem(REMEMBER_KEY, loginId);
@@ -106,30 +167,35 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
         // Ignore storage errors
       }
 
-      const sessionPayload = {
-        ...data,
-        role,
-        rememberMe,
-      };
-
-      setAuthSession(sessionPayload);
       setMessage({
         type: "ok",
-        text: `Welcome${data?.firstName ? `, ${data.firstName}` : ""} (${role})!`,
+        text: `Welcome${userData?.firstName || userData?.FirstName
+          ? `, ${userData.firstName || userData.FirstName}`
+          : ""} (${role})!`,
       });
 
-      const callback = typeof onSuccess === "function" ? onSuccess : onLoginSuccess;
+      // Let App.jsx handle role-based routing
+      const callback =
+        typeof onSuccess === "function"
+          ? onSuccess
+          : onLoginSuccess;
+
       if (typeof callback === "function") {
         callback(sessionPayload);
         return;
       }
 
+      // Fallback routing
       if (normalizedRole === "visitor") {
         window.location.replace("/");
       } else if (normalizedRole === "personnel") {
         window.location.replace("/employee/home");
-      } else if (normalizedRole === "administrator" || normalizedRole === "super admin") {
+      } else if (normalizedRole === "administrator") {
         window.location.hash = "#/admin";
+      } else if (normalizedRole === "super admin") {
+        window.location.hash = "#/superadmin";
+      } else {
+        throw new Error("Unsupported account role.");
       }
     } catch (err) {
       setMessage({
@@ -141,9 +207,13 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
     }
   };
 
+  // Request password reset token
   const handleRequestResetToken = async (event) => {
     event.preventDefault();
-    const targetEmail = (forgotEmail || values.username).trim();
+
+    const targetEmail = (
+      forgotEmail || values.username
+    ).trim();
 
     if (!targetEmail || !targetEmail.includes("@")) {
       setForgotStatus({
@@ -157,38 +227,58 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
     setForgotStatus(null);
 
     try {
-      const { data } = await apiRequest("/auth/forgot-password", {
-        method: "POST",
-        body: JSON.stringify({ email: targetEmail }),
-      });
+      const { data } = await apiRequest(
+        "/auth/forgot-password",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            email: targetEmail,
+          }),
+        }
+      );
 
       setForgotEmail(targetEmail);
       setTokenRequested(true);
+
       if (data?.resetToken) {
         setResetToken(data.resetToken);
       }
+
       setForgotStatus({
         type: "ok",
-        text: data?.message || "Reset token generated. Enter your new password below.",
+        text:
+          data?.message ||
+          "Reset token generated. Enter your new password below.",
       });
     } catch (err) {
       setForgotStatus({
         type: "err",
-        text: err?.message || "Could not request reset token.",
+        text:
+          err?.message ||
+          "Could not request reset token.",
       });
     } finally {
       setForgotLoading(false);
     }
   };
 
+  // Reset password
   const handleResetPasswordSubmit = async (event) => {
     event.preventDefault();
-    const targetEmail = (forgotEmail || values.username).trim();
 
-    if (!targetEmail || !resetToken.trim() || newPassword.length < 8) {
+    const targetEmail = (
+      forgotEmail || values.username
+    ).trim();
+
+    if (
+      !targetEmail ||
+      !resetToken.trim() ||
+      newPassword.length < 8
+    ) {
       setForgotStatus({
         type: "err",
-        text: "Provide your email, reset token, and a new password (at least 8 characters).",
+        text:
+          "Provide your email, reset token, and a new password (at least 8 characters).",
       });
       return;
     }
@@ -197,51 +287,77 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
     setForgotStatus(null);
 
     try {
-      const { data } = await apiRequest("/auth/reset-password", {
-        method: "POST",
-        body: JSON.stringify({
-          email: targetEmail,
-          token: resetToken.trim(),
-          newPassword,
-        }),
-      });
+      const { data } = await apiRequest(
+        "/auth/reset-password",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            email: targetEmail,
+            token: resetToken.trim(),
+            newPassword,
+          }),
+        }
+      );
 
-      setValues((prev) => ({ ...prev, username: targetEmail, password: "" }));
+      setValues((prev) => ({
+        ...prev,
+        username: targetEmail,
+        password: "",
+      }));
+
       setNewPassword("");
       setResetToken("");
       setTokenRequested(false);
       setForgotOpen(false);
+
       setMessage({
         type: "ok",
-        text: data?.message || "Password reset successful. Please log in.",
+        text:
+          data?.message ||
+          "Password reset successful. Please log in.",
       });
     } catch (err) {
       setForgotStatus({
         type: "err",
-        text: err?.message || "Failed to reset password.",
+        text:
+          err?.message ||
+          "Failed to reset password.",
       });
     } finally {
       setForgotLoading(false);
     }
   };
 
+  // Forgot password screen
   if (forgotOpen) {
     return (
       <div>
-        <h3 className="title">Forgot &amp; Reset Password</h3>
+        <h3 className="title">
+          Forgot &amp; Reset Password
+        </h3>
+
         <p className="sub">
           Request a reset token and set a new password for your account
         </p>
 
         <FormMessage message={forgotStatus} />
 
-        <form onSubmit={tokenRequested ? handleResetPasswordSubmit : handleRequestResetToken} noValidate>
+        <form
+          onSubmit={
+            tokenRequested
+              ? handleResetPasswordSubmit
+              : handleRequestResetToken
+          }
+          noValidate
+        >
           <InputField
             icon="user"
             name="forgotEmail"
             placeholder="Account Email"
             value={forgotEmail}
-            onChange={(e) => setForgotEmail(e.target.value)}
+            onChange={(e) =>
+              setForgotEmail(e.target.value)
+            }
             autoComplete="email"
           />
 
@@ -252,21 +368,30 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
                 name="resetToken"
                 placeholder="Reset Token"
                 value={resetToken}
-                onChange={(e) => setResetToken(e.target.value)}
+                onChange={(e) =>
+                  setResetToken(e.target.value)
+                }
               />
+
               <InputField
                 icon="lock"
                 type="password"
                 name="newPassword"
                 placeholder="New Password (min 8 chars)"
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
+                onChange={(e) =>
+                  setNewPassword(e.target.value)
+                }
                 autoComplete="new-password"
               />
             </>
           )}
 
-          <button type="submit" className="primary" disabled={forgotLoading}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={forgotLoading}
+          >
             {forgotLoading
               ? "Processing..."
               : tokenRequested
@@ -274,16 +399,27 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
                 : "Send Reset Token"}
           </button>
 
-          <div style={{ marginTop: "0.75rem", display: "flex", justifyContent: "space-between" }}>
+          <div
+            style={{
+              marginTop: "0.75rem",
+              display: "flex",
+              justifyContent: "space-between",
+            }}
+          >
             {tokenRequested && (
               <button
                 type="button"
                 className="link"
-                onClick={() => setTokenRequested(false)}
+                onClick={() => {
+                  setTokenRequested(false);
+                  setResetToken("");
+                  setForgotStatus(null);
+                }}
               >
                 Request New Token
               </button>
             )}
+
             <button
               type="button"
               className="link"
@@ -301,9 +437,11 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
     );
   }
 
+  // Login screen
   return (
     <form onSubmit={handleSubmit} noValidate>
       <h3 className="title">Welcome Back!</h3>
+
       <p className="sub">
         Access your account to manage records, visitation, and operations
       </p>
@@ -318,6 +456,7 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
         onChange={handleChange}
         autoComplete="username"
       />
+
       <InputField
         icon="lock"
         type="password"
@@ -352,15 +491,22 @@ export default function LoginForm({ onSwitchMode, onSuccess, onLoginSuccess }) {
         </button>
       </div>
 
-      <button type="submit" className="primary" disabled={loading}>
-        {loading ? "Signing in..." : "Login"} <Icon name="login" />
+      <button
+        type="submit"
+        className="primary"
+        disabled={loading}
+      >
+        {loading ? "Signing in..." : "Login"}
+        <Icon name="login" />
       </button>
 
       <div className="or">OR</div>
 
       <div className="cta">
         <b>Don’t have an account yet?</b>
+
         Register now to access the system
+
         <button
           type="button"
           className="outline"

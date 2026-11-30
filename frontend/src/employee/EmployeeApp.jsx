@@ -32,6 +32,7 @@ import VisitorDetails from "./pages/visitors/VisitorDetails";
 import VisitorForm from "./pages/visitors/VisitorForm";
 import VisitationManagement from "./pages/visitations/VisitationManagement";
 import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
+import ReportsAnalyticsDashboard from "../components/reports/ReportsAnalyticsDashboard";
 
 function EmployeeRoutes({ theme, onToggleTheme }) {
   return (
@@ -79,6 +80,11 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
               {/* Visitation Management Route */}
               <Route path="visitation" element={<VisitationManagement />} />
 
+              <Route
+                path="reports/*"
+                element={<ReportsAnalyticsDashboard roleTitle="Employee" />}
+              />
+              
               {EMPLOYEE_NAV_ITEMS.filter(
                 (i) =>
                   i.id !== "home" &&
@@ -118,3 +124,4 @@ export default function EmployeeApp({ theme, onToggleTheme }) {
 
   return hasRouter ? content : <BrowserRouter>{content}</BrowserRouter>;
 }
+

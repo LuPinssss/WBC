@@ -49,6 +49,37 @@ public sealed class MongoAiRepository
             _circuitOpenUntilUtc = DateTime.UtcNow.AddSeconds(30);
         }
     }
+        public async Task TrySaveBiInsightAsync(
+        string insightType,
+        string source,
+        string model,
+        string? fallbackReason,
+        object payload,
+        CancellationToken ct = default)
+    {
+        if (_database == null || !IsAvailable()) return;
+        try
+        {
+            await EnsureIndexesAsync(ct);
+            var col = _database.GetCollection<BsonDocument>("ai_bi_insights");
+            var doc = new BsonDocument
+            {
+                ["insightType"] = insightType,
+                ["source"] = source,
+                ["model"] = model,
+                ["fallbackReason"] = string.IsNullOrWhiteSpace(fallbackReason)
+                    ? BsonNull.Value
+                    : BsonValue.Create(fallbackReason),
+                ["aggregateSnapshotJson"] = JsonSerializer.Serialize(payload, JsonOpts),
+                ["createdAt"] = DateTime.UtcNow
+            };
+            await col.InsertOneAsync(doc, cancellationToken: ct);
+        }
+        catch
+        {
+            TripCircuit();
+        }
+    }
 
     private async Task EnsureIndexesAsync(CancellationToken ct)
     {
@@ -65,6 +96,10 @@ public sealed class MongoAiRepository
             Builders<BsonDocument>.IndexKeys.Descending("createdAt"));
         await recCol.Indexes.CreateOneAsync(recIndex, cancellationToken: ct);
 
+        var biCol = _database.GetCollection<BsonDocument>("ai_bi_insights");
+        var biIndex = new CreateIndexModel<BsonDocument>(
+            Builders<BsonDocument>.IndexKeys.Descending("createdAt"));
+        await biCol.Indexes.CreateOneAsync(biIndex, cancellationToken: ct);
         _indexesEnsured = true;
     }
 

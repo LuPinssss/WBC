@@ -1,13 +1,46 @@
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Pencil, User } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Pencil, User } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
 import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
 
 export default function VisitorDetails() {
   const { id } = useParams();
   const numId = Number(id);
-  const { visitors, appointments, loading } = useVisitors();
+  const { visitors, appointments, loading, revealVerificationId } = useVisitors();
   const { prisoners } = usePrisoners();
+
+  const [revealed, setRevealed] = useState(null); // { type, number }
+  const [revealError, setRevealError] = useState("");
+  const [revealing, setRevealing] = useState(false);
+
+  // clear ID when visitor change
+  useEffect(() => {
+    setRevealed(null);
+    setRevealError("");
+  }, [numId]);
+
+  // auto hide after 30 sec
+  useEffect(() => {
+    if (!revealed) return;
+    const t = setTimeout(() => setRevealed(null), 30000);
+    return () => clearTimeout(t);
+  }, [revealed]);
+
+  async function handleReveal() {
+    setRevealing(true);
+    setRevealError("");
+    const res = await revealVerificationId(numId);
+    setRevealing(false);
+    if (res.ok) {
+      setRevealed({
+        type: res.data.validIDType,
+        number: res.data.validIDNumber,
+      });
+    } else {
+      setRevealError(res.error);
+    }
+  }
 
   const visitor = visitors.find((v) => Number(v.visitorID) === numId);
   const visitorVisits = appointments.filter(
@@ -115,6 +148,35 @@ export default function VisitorDetails() {
               <dd>{visitor.validIDType || "—"}</dd>
             </div>
             <div className="e-dl-row">
+              <dt>ID Number</dt>
+              <dd>
+                {revealed ? (
+                  <>
+                    <strong>{revealed.number}</strong>{" "}
+                    <button
+                      type="button"
+                      className="e-btn e-btn-outline"
+                      onClick={() => setRevealed(null)}
+                    >
+                      <EyeOff size={14} /> <span>Hide</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="e-btn e-btn-outline"
+                    onClick={handleReveal}
+                    disabled={revealing}
+                  >
+                    <Eye size={14} />
+                    <span>
+                      {revealing ? "Decrypting..." : "Verify & Decrypt ID"}
+                    </span>
+                  </button>
+                )}
+              </dd>
+            </div>
+            <div className="e-dl-row">
               <dt>Prisoner List & Appointment Access</dt>
               <dd>
                 {visitor.canBookAppointments
@@ -123,6 +185,15 @@ export default function VisitorDetails() {
               </dd>
             </div>
           </dl>
+
+          {revealError && (
+            <div className="e-alert-box is-danger" role="alert">
+              {revealError}{" "}
+              <Link to={`/employee/visitors/${visitor.visitorID}/edit`}>
+                Edit visitor to re-enter the ID
+              </Link>
+            </div>
+          )}
         </section>
       </div>
 

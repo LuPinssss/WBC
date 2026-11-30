@@ -29,7 +29,7 @@ public sealed class CellEligibilityAndFallbackService
         return "Medium";
     }
 
-    public async Task<(bool Ok, string? Error, AnonymizedPrisonerFact? PrisonerFact, List<CandidateCellFact> Candidates)>
+    public async Task<(bool Ok, string? Error, bool IsTransfer, AnonymizedPrisonerFact? PrisonerFact, List<CandidateCellFact> Candidates)>
         LoadEligibleAsync(int prisonerId, CancellationToken ct = default)
     {
         var p = await _db.prisoners
@@ -37,29 +37,27 @@ public sealed class CellEligibilityAndFallbackService
             .FirstOrDefaultAsync(x => x.PrisonerID == prisonerId, ct);
 
         if (p == null)
-            return (false, "Prisoner not found.", null, new());
+            return (false, "Prisoner not found.", false, null, new());
 
         if (!string.Equals(p.Status?.Trim(), "Active", StringComparison.OrdinalIgnoreCase))
-            return (false, "Prisoner is not active.", null, new());
+            return (false, "Prisoner is not active.", false, null, new());
 
-        var hasActiveAssignment = await _db.cellassignments
+        var activeAssignments = await _db.cellassignments
             .AsNoTracking()
-            .AnyAsync(a => a.PrisonerID == prisonerId && a.ReleasedAt == null, ct);
+            .Where(a => a.ReleasedAt == null)
+            .Select(a => new { a.CellID, a.PrisonerID })
+            .ToListAsync(ct);
 
-        if (hasActiveAssignment)
-            return (false, "Prisoner already has an active cell assignment.", null, new());
+        var currentCellId = activeAssignments
+            .FirstOrDefault(a => a.PrisonerID == prisonerId)?.CellID;
+
+        var isTransfer = currentCellId.HasValue;
 
         var restrictedIds = await _db.separationrestrictions
             .AsNoTracking()
             .Where(r => r.IsActive == true && (r.PrisonerID1 == prisonerId || r.PrisonerID2 == prisonerId))
             .Select(r => r.PrisonerID1 == prisonerId ? r.PrisonerID2 : r.PrisonerID1)
             .Distinct()
-            .ToListAsync(ct);
-
-        var activeAssignments = await _db.cellassignments
-            .AsNoTracking()
-            .Where(a => a.ReleasedAt == null)
-            .Select(a => new { a.CellID, a.PrisonerID })
             .ToListAsync(ct);
 
         var occupantsByCell = activeAssignments
@@ -77,19 +75,26 @@ public sealed class CellEligibilityAndFallbackService
 
         foreach (var c in cells)
         {
+            // When transferring an already-assigned prisoner, exclude their current cell
+            if (currentCellId.HasValue && c.CellID == currentCellId.Value)
+                continue;
+
             var status = (c.Status ?? string.Empty).Trim();
             if (BlockedCellStatuses.Contains(status))
                 continue;
 
-            var occIds = occupantsByCell.TryGetValue(c.CellID, out var list) ? list : new List<int>();
-            if (occIds.Count >= c.Capacity || c.Capacity <= 0)
+            var occIds = occupantsByCell.TryGetValue(c.CellID, out var list)
+                ? list.Where(id => id != prisonerId).ToList()
+                : new List<int>();
+
+            if (c.Capacity <= 0 || occIds.Count >= c.Capacity)
                 continue;
 
             var cSec = NormalizeSecurity(c.SecurityLevel);
             if (!string.Equals(pSec, cSec, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            // Hard block if any current occupant has an active separation restriction with this prisoner
+            // Hard rule: two prisoners with an active separation restriction cannot share a cell
             if (occIds.Any(id => restrictedSet.Contains(id)))
                 continue;
 
@@ -115,7 +120,7 @@ public sealed class CellEligibilityAndFallbackService
             ActiveRestrictionCount: restrictedSet.Count
         );
 
-        return (true, null, fact, eligible);
+        return (true, null, isTransfer, fact, eligible);
     }
 
     public List<RankedCellRecommendation> RankByRules(

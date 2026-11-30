@@ -20,9 +20,27 @@ public sealed class GeminiCellRankerService
         code == HttpStatusCode.ServiceUnavailable ||
         code == HttpStatusCode.GatewayTimeout;
 
+    private static string StripMarkdownCodeFences(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (!trimmed.StartsWith("```", StringComparison.Ordinal))
+            return trimmed;
+
+        var firstNewline = trimmed.IndexOf('\n');
+        if (firstNewline >= 0)
+            trimmed = trimmed[(firstNewline + 1)..];
+
+        var lastFence = trimmed.LastIndexOf("```", StringComparison.Ordinal);
+        if (lastFence >= 0)
+            trimmed = trimmed[..lastFence];
+
+        return trimmed.Trim();
+    }
+
     public async Task<(bool Success, string? Error, List<RankedCellRecommendation>? Ranked)> RankAsync(
         AnonymizedPrisonerFact prisoner,
         List<CandidateCellFact> eligibleCells,
+        bool isTransfer = false,
         CancellationToken ct = default)
     {
         var apiKey = _config["Gemini:ApiKey"];
@@ -46,7 +64,8 @@ public sealed class GeminiCellRankerService
                 {
                     new
                     {
-                        text = "You are a correctional housing ranker. Rank ONLY the provided eligible cells by score (1-99). " +
+                        text = "You are a correctional housing ranker. Rank ONLY the provided eligible cells by score (1-99) " +
+                               "for either a new placement or an intra-facility cell transfer. " +
                                "Never invent cell IDs or override hard safety. Keep reasons and warnings concise and operational."
                     }
                 }
@@ -61,6 +80,7 @@ public sealed class GeminiCellRankerService
                         {
                             text = JsonSerializer.Serialize(new
                             {
+                                placement_mode = isTransfer ? "transfer" : "new_assignment",
                                 prisoner_profile = prisoner,
                                 eligible_cells = eligibleCells.Select(c => new
                                 {
@@ -124,7 +144,7 @@ public sealed class GeminiCellRankerService
 
             using (resp!)
             {
-                if (resp!.IsSuccessStatusCode)
+                if (!resp.IsSuccessStatusCode)
                 {
                     var errBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
                     var snippet = errBody.Length > 180 ? errBody[..180] : errBody;
@@ -145,8 +165,10 @@ public sealed class GeminiCellRankerService
                 if (string.IsNullOrWhiteSpace(rawText))
                     return (false, "Empty Gemini response.", null);
 
+                var cleanedJson = StripMarkdownCodeFences(rawText);
+
                 var parsed = JsonSerializer.Deserialize<List<RankedCellRecommendation>>(
-                    rawText,
+                    cleanedJson,
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
 
                 if (parsed == null || parsed.Count == 0)

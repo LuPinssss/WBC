@@ -12,7 +12,6 @@ using WBC.api.Data;
 using WBC.api.Mapping;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
-
 using WBC.api.Services.AI;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -196,9 +195,6 @@ builder.Services.AddScoped<CellEligibilityAndFallbackService>();
 builder.Services.AddHttpClient<GeminiCellRankerService>();
 builder.Services.AddSingleton<MongoAiRepository>();
 
-// Password hashing
-builder.Services.AddScoped<IPasswordHasher<user>, PasswordHasher<user>>();
-
 // In-memory cache for password reset tokens
 builder.Services.AddMemoryCache();
 
@@ -214,19 +210,32 @@ if (app.Environment.IsDevelopment())
 app.UseRouting();
 app.UseCors("DevCorsPolicy");
 app.UseRateLimiter();
+
 // Authentication must come before Authorization
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
 
-app.MapGet("/api/health/database", async (WbcDbContext db) =>
+// Database health-check endpoints
+var checkDatabaseHealth = async (WbcDbContext db) =>
 {
     var canConnect = await db.Database.CanConnectAsync();
 
     return canConnect
-        ? Results.Ok(new { message = "Successfully connected to wbc_db!" })
-        : Results.Problem("Could not connect to the database.");
-});
+        ? Results.Ok(new
+        {
+            status = "Healthy",
+            message = "Successfully connected to wbc_db!"
+        })
+        : Results.Problem(
+            "Could not connect to the database.",
+            statusCode: 503
+        );
+};
+
+app.MapGet("/api/health/database", checkDatabaseHealth);
+app.MapGet("/api/health", checkDatabaseHealth);
+app.MapGet("/health", checkDatabaseHealth);
 
 app.Run();

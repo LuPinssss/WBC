@@ -120,6 +120,9 @@ export class ApiError extends Error {
   }
 }
 
+const HEALTH_PATHS = ["/api/health", "/health", "/api/health/database"];
+let healthPath = null;
+
 async function request(path, options = {}) {
   const token = getStoredToken();
   const headers = {
@@ -422,7 +425,14 @@ export const wbcApi = {
 
   // 13. WarehouseController (/api/warehouse) - read-only BI data from wbc_warehouse_restored
   warehouse: {
-    analytics: () => request("/api/warehouse/analytics"),
+    // params: { from: "YYYY-MM-DD", to: "YYYY-MM-DD" } (both optional, inclusive)
+    analytics: (params = {}) => {
+      const qs = new URLSearchParams(
+        Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "")
+      ).toString();
+      return request(`/api/warehouse/analytics${qs ? `?${qs}` : ""}`);
+    },
+    etlStatus: () => request("/api/warehouse/etl-status"),
   },
 
   // 12. ReportsController (/api/Reports)
@@ -442,6 +452,29 @@ export const wbcApi = {
 
   // Health Check
   system: {
-    health: () => request("/health"),
+    // The backend exposes the same check at several routes (see Program.cs). Try each once,
+    // remember the one that answers, and only fail if none do. Avoids a 404 storm in the console.
+    health: async () => {
+      const candidates = healthPath ? [healthPath] : HEALTH_PATHS;
+      let lastErr;
+      for (const path of candidates) {
+        try {
+          const res = await request(path);
+          healthPath = path;
+          return res;
+        } catch (err) {
+          lastErr = err;
+          if (err.status !== 404) break; // real failure (503, network): don't mask it
+        }
+      }
+      healthPath = null;
+      if (lastErr?.status === 404) {
+        throw new ApiError(
+          "Health route not found on the running API. Restart the backend (dotnet run) so it picks up the /health endpoints.",
+          404
+        );
+      }
+      throw lastErr;
+    },
   },
 };

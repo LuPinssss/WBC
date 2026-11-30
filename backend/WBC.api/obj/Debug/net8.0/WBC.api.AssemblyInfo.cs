@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("WBC.api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b57fc728db2dd8580a2262ab857308a5d8dc08c8")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+217e34bc773ea846c043497a369ceb2832c7770c")]
 [assembly: System.Reflection.AssemblyProductAttribute("WBC.api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("WBC.api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -6,25 +6,25 @@ def reconcile_assignments():
     query = text("""
         SELECT
             (SELECT COUNT(*)
-             FROM wbc_db_restored.cellassignments) AS SourceCount,
+             FROM wbc_db.cellassignments) AS SourceCount,
 
             (SELECT COUNT(*)
              FROM wbc_warehouse_restored.FactCellAssignment) AS WarehouseCount,
 
             (SELECT COUNT(*)
-             FROM wbc_db_restored.cellassignments s
+             FROM wbc_db.cellassignments s
              LEFT JOIN wbc_warehouse_restored.FactCellAssignment f
                 ON f.SourceAssignmentID = s.AssignmentID
              WHERE f.SourceAssignmentID IS NULL) AS MissingCount,
 
             (SELECT COUNT(*)
              FROM wbc_warehouse_restored.FactCellAssignment f
-             LEFT JOIN wbc_db_restored.cellassignments s
+             LEFT JOIN wbc_db.cellassignments s
                 ON s.AssignmentID = f.SourceAssignmentID
              WHERE s.AssignmentID IS NULL) AS ExtraCount,
 
             (SELECT COUNT(*)
-             FROM wbc_db_restored.cellassignments s
+             FROM wbc_db.cellassignments s
              INNER JOIN wbc_warehouse_restored.FactCellAssignment f
                 ON f.SourceAssignmentID = s.AssignmentID
              LEFT JOIN wbc_warehouse_restored.DimPrisoner p

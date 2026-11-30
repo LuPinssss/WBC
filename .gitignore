@@ -1,4 +1,3 @@
-
 # .NET
 **/bin/
 **/obj/
@@ -34,3 +33,40 @@ appsettings.Development.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Database: live data files and backups (may contain prisoner/visitor data)
+# 1) If your database lives in its own folder, add it here, e.g.:
+# /database/
+# /db/
+# /mysql-data/
+
+# 2) MySQL / MariaDB data-directory files, wherever they are
+ibdata*
+ib_logfile*
+ib_buffer_pool
+aria_log*
+*.ibd
+*.frm
+*.MYD
+*.MYI
+*.MAD
+*.MAI
+*.ARZ
+*.ARM
+mysql.sock
+*.pid
+*.err
+
+# 3) Dumps and backups (full copies of the data)
+*.bak
+*.dump
+*.sql.gz
+*.sql.zip
+*dump*.sql
+*backup*.sql
+*restored*.sql
+wbc_db*.sql
+wbc_warehouse*.sql
+
+# Keep schema/constraint scripts (no real data) tracked, e.g.
+# !gender_cell_constraint.sql

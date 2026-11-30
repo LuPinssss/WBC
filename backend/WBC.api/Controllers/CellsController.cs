@@ -12,7 +12,6 @@ namespace WBC.api.Controllers;
 [ApiController]
 [Route("api/[controller]")]
 [Authorize(Roles = "Super Admin,Administrator,Personnel")]
-
 public class CellsController : ControllerBase
 {
     private readonly WbcDbContext _context;
@@ -63,11 +62,12 @@ public class CellsController : ControllerBase
     public async Task<ActionResult<CellResponseDto>> CreateCell(
         CreateCellDto newCell)
     {
-        // Validate capacity
+        if (string.IsNullOrWhiteSpace(newCell.CellNumber))
+            return BadRequest("Cell number is required.");
+
         if (newCell.Capacity <= 0)
             return BadRequest("Cell capacity must be greater than zero.");
 
-        // Validate security level
         if (string.IsNullOrWhiteSpace(newCell.SecurityLevel) ||
             !(newCell.SecurityLevel.Equals(
                 "Medium", StringComparison.OrdinalIgnoreCase) ||
@@ -78,7 +78,30 @@ public class CellsController : ControllerBase
                 "Cell security level must be Medium or High.");
         }
 
+        var normalizedCellNumber = newCell.CellNumber.Trim();
+        var normalizedBuilding = string.IsNullOrWhiteSpace(newCell.Building)
+            ? "Main Building"
+            : newCell.Building.Trim();
+        var normalizedBlock = string.IsNullOrWhiteSpace(newCell.Block)
+            ? null
+            : newCell.Block.Trim();
+
+        var duplicateExists = await _context.cells.AnyAsync(c =>
+            c.CellNumber == normalizedCellNumber &&
+            (c.Building ?? "Main Building") == normalizedBuilding &&
+            c.Block == normalizedBlock);
+
+        if (duplicateExists)
+        {
+            return Conflict(
+                $"Cell number '{normalizedCellNumber}' already exists in {normalizedBuilding}" +
+                (normalizedBlock != null ? $" ({normalizedBlock})." : "."));
+        }
+
         var cell = _mapper.Map<cell>(newCell);
+        cell.CellNumber = normalizedCellNumber;
+        cell.Building = normalizedBuilding;
+        cell.Block = normalizedBlock;
 
         _context.cells.Add(cell);
         await _context.SaveChangesAsync();
@@ -112,12 +135,13 @@ public class CellsController : ControllerBase
         if (cell == null)
             return NotFound("Cell not found.");
 
-        // Validate capacity
+        if (string.IsNullOrWhiteSpace(updatedCell.CellNumber))
+            return BadRequest("Cell number is required.");
+
         if (updatedCell.Capacity <= 0)
             return BadRequest(
                 "Cell capacity must be greater than zero.");
 
-        // Validate security level
         if (string.IsNullOrWhiteSpace(updatedCell.SecurityLevel) ||
             !(updatedCell.SecurityLevel.Equals(
                 "Medium", StringComparison.OrdinalIgnoreCase) ||
@@ -128,20 +152,38 @@ public class CellsController : ControllerBase
                 "Cell security level must be Medium or High.");
         }
 
-        // Check current occupancy
+        var normalizedCellNumber = updatedCell.CellNumber.Trim();
+        var normalizedBuilding = string.IsNullOrWhiteSpace(updatedCell.Building)
+            ? "Main Building"
+            : updatedCell.Building.Trim();
+        var normalizedBlock = string.IsNullOrWhiteSpace(updatedCell.Block)
+            ? null
+            : updatedCell.Block.Trim();
+
+        var duplicateExists = await _context.cells.AnyAsync(c =>
+            c.CellID != id &&
+            c.CellNumber == normalizedCellNumber &&
+            (c.Building ?? "Main Building") == normalizedBuilding &&
+            c.Block == normalizedBlock);
+
+        if (duplicateExists)
+        {
+            return Conflict(
+                $"Cell number '{normalizedCellNumber}' already exists in {normalizedBuilding}" +
+                (normalizedBlock != null ? $" ({normalizedBlock})." : "."));
+        }
+
         var currentOccupancy = await _context.cellassignments
             .CountAsync(a =>
                 a.CellID == id &&
                 a.ReleasedAt == null);
 
-        // Prevent capacity from being reduced below occupancy
         if (updatedCell.Capacity < currentOccupancy)
         {
             return Conflict(
                 $"Cannot reduce capacity below current occupancy ({currentOccupancy}).");
         }
 
-        // Prevent changing security level while occupied
         if (!string.Equals(
             cell.SecurityLevel,
             updatedCell.SecurityLevel,
@@ -152,7 +194,6 @@ public class CellsController : ControllerBase
                 "Cannot change the security level of an occupied cell.");
         }
 
-        // Prevent deactivating an occupied cell
         if (updatedCell.Status == "Inactive" &&
             currentOccupancy > 0)
         {
@@ -161,6 +202,9 @@ public class CellsController : ControllerBase
         }
 
         _mapper.Map(updatedCell, cell);
+        cell.CellNumber = normalizedCellNumber;
+        cell.Building = normalizedBuilding;
+        cell.Block = normalizedBlock;
 
         await _context.SaveChangesAsync();
 
@@ -187,7 +231,6 @@ public class CellsController : ControllerBase
         if (cell == null)
             return NotFound("Cell not found.");
 
-        // Check current occupancy
         var currentOccupancy = await _context.cellassignments
             .CountAsync(a =>
                 a.CellID == id &&

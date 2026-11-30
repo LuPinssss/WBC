@@ -73,10 +73,11 @@ public class PrisonersController : ControllerBase
             return "Date of birth must be earlier than admission date.";
 
         if (!string.IsNullOrWhiteSpace(securityClassification) &&
+            securityClassification != "Minimum" &&
             securityClassification != "Medium" &&
             securityClassification != "High")
         {
-            return "Security classification must be Medium or High.";
+            return "Security classification must be Minimum, Medium, or High.";
         }
 
         return null;

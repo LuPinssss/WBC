@@ -65,9 +65,14 @@ public partial class WbcDbContext : DbContext
         {
             entity.HasKey(e => e.CellID).HasName("PRIMARY");
 
-            entity.HasIndex(e => e.CellNumber, "CellNumber").IsUnique();
+            entity.HasIndex(
+                e => new { e.Building, e.Block, e.CellNumber },
+                "UQ_Cells_Building_Block_CellNumber")
+                .IsUnique();
 
             entity.Property(e => e.CellID).HasColumnType("int(11)");
+            entity.Property(e => e.Block).HasMaxLength(100);
+            entity.Property(e => e.Building).HasMaxLength(100);
             entity.Property(e => e.Capacity).HasColumnType("int(11)");
             entity.Property(e => e.CellNumber).HasMaxLength(20);
             entity.Property(e => e.CellType).HasMaxLength(50);

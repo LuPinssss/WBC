@@ -131,28 +131,16 @@ public class VisitorsController : ControllerBase
                 visitor.VerificationStatus
             });
         }
-        catch (FormatException)
-        {
-            return StatusCode(500, new
+            catch (Exception ex) when (ex is FormatException
+                                    || ex is System.Security.Cryptography.CryptographicException)
             {
-                message = "Visitor ID data is not stored in the expected encrypted format."
-            });
-        }
-        catch (System.Security.Cryptography.CryptographicException)
-        {
-            return StatusCode(500, new
-            {
-                message = "Visitor ID could not be decrypted. Check the encryption key or stored data."
-            });
-        }
+                return Conflict(new {
+                    code = "VISITOR_ID_UNREADABLE",
+                    message = "Stored ID can't be read. Re-enter it in the visitor's profile."
+                });
+            }
     }
 
-    // Visitor profiles are created during AuthController.Register().
-    // No separate public creation endpoint is provided.
-
-    // PUT: api/Visitors/5
-    // Super Admin and Administrator can update any profile.
-    // Visitors can update only their own profile.
     [Authorize]
     [HttpPut("{id}")]
     public async Task<IActionResult> UpdateVisitor(

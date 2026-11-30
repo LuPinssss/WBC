@@ -6,32 +6,77 @@ import SignupForm from "./components/SignupForm";
 import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
-import VisitorApp from './visitor/VisitorApp';
+import { getAuthSession, setAuthSession } from "./api/client";
+import VisitorApp from "./visitor/VisitorApp";
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
 const EmployeeApp = lazy(() => import("./employee/EmployeeApp.jsx"));
 
+function normalizeRole(rawRole) {
+  return String(rawRole || "").trim().toLowerCase();
+}
+
+function buildSession(userData, existingSession) {
+  const base = existingSession && typeof existingSession === "object" ? existingSession : {};
+  const raw = userData && typeof userData === "object" ? userData : {};
+  const firstName = raw.firstName ?? raw.FirstName ?? base.firstName ?? "";
+  const lastName = raw.lastName ?? raw.LastName ?? base.lastName ?? "";
+  const fullName =
+    raw.fullName ||
+    raw.name ||
+    `${firstName} ${lastName}`.trim() ||
+    base.fullName ||
+    "";
+
+  return {
+    ...base,
+    ...raw,
+    userID: raw.userID ?? raw.UserID ?? base.userID ?? null,
+    visitorID: raw.visitorID ?? raw.VisitorID ?? base.visitorID ?? null,
+    firstName,
+    lastName,
+    fullName,
+    email: raw.email ?? raw.Email ?? base.email ?? "",
+    phone: raw.contactNumber ?? raw.ContactNumber ?? raw.phone ?? base.phone ?? "",
+    role: raw.role ?? raw.Role ?? base.role ?? "",
+    token: raw.token ?? raw.Token ?? base.token ?? "",
+  };
+}
+
 export default function App() {
   const [mode, setMode] = useAuthMode();
   const [theme, toggleTheme] = useTheme();
-  const [isAdmin, setIsAdmin] = useState(window.location.hash === "#/admin");
-  const [visitorUser, setVisitorUser] = useState(null); // <-- Add state for logged-in/signed-up visitor
+  const [hash, setHash] = useState(window.location.hash);
+  const [authUser, setAuthUser] = useState(() => {
+    const saved = getAuthSession();
+    return saved?.token ? saved : null;
+  });
 
   useEffect(() => {
-    const onHash = () => setIsAdmin(window.location.hash === "#/admin");
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    const onHashChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  if (window.location.pathname.startsWith("/employee")) {
-    return (
-      <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
-        <EmployeeApp theme={theme} onToggleTheme={toggleTheme} />
-      </Suspense>
-    );
+  const role = normalizeRole(authUser?.role);
+  const isEmployeePath = window.location.pathname.startsWith("/employee");
+  const isAdminHash = hash === "#/admin";
+
+  // 1. Employee portal: only for authenticated Personnel (or if explicitly on /employee)
+  if (isEmployeePath) {
+    if (authUser?.token && role === "visitor") {
+      window.history.replaceState({}, "", "/");
+    } else {
+      return (
+        <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
+          <EmployeeApp theme={theme} onToggleTheme={toggleTheme} />
+        </Suspense>
+      );
+    }
   }
 
-  if (isAdmin) {
+  // 2. Admin portal: only when #/admin is active and not a Visitor account
+  if (isAdminHash && role !== "visitor") {
     return (
       <Suspense fallback={null}>
         <AdminApp />
@@ -39,14 +84,58 @@ export default function App() {
     );
   }
 
-  if (visitorUser) {
+  // 3. Visitor portal: strictly for authenticated Visitor role
+  if (authUser?.token && role === "visitor") {
     return (
       <VisitorApp
-        currentUser={visitorUser}
-        onLogout={() => setVisitorUser(null)}
+        currentUser={authUser}
+        onLogout={() => {
+          setAuthSession(null);
+          setAuthUser(null);
+          if (window.location.hash === "#/admin") {
+            window.location.hash = "";
+          }
+        }}
       />
     );
   }
+
+  const handleAuthSuccess = (userData) => {
+    const session = buildSession(userData, getAuthSession());
+    const nextRole = normalizeRole(session.role);
+
+    if (!session.token || !nextRole) return;
+
+    setAuthSession(session);
+
+    if (nextRole === "visitor") {
+      if (window.location.hash === "#/admin") {
+        window.location.hash = "";
+      }
+      if (window.location.pathname.startsWith("/employee")) {
+        window.history.replaceState({}, "", "/");
+      }
+      setAuthUser(session);
+      return;
+    }
+
+    if (nextRole === "personnel") {
+      if (window.location.hash === "#/admin") {
+        window.location.hash = "";
+      }
+      window.location.assign("/employee/home");
+      return;
+    }
+
+    if (nextRole === "administrator" || nextRole === "super admin") {
+      if (window.location.pathname.startsWith("/employee")) {
+        window.history.replaceState({}, "", "/");
+      }
+      window.location.hash = "#/admin";
+      setHash("#/admin");
+      setAuthUser(session);
+    }
+  };
 
   return (
     <div className="shell">
@@ -59,12 +148,12 @@ export default function App() {
             {mode === "login" ? (
               <LoginForm
                 onSwitchMode={setMode}
-                onSuccess={(userData) => setVisitorUser(userData)}
+                onSuccess={handleAuthSuccess}
               />
             ) : (
               <SignupForm
                 onSwitchMode={setMode}
-                onSuccess={(userData) => setVisitorUser(userData)}
+                onSuccess={handleAuthSuccess}
               />
             )}
           </div>

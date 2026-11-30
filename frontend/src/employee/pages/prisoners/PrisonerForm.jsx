@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Save, Search } from "lucide-react";
-import { usePrisoners, getNextCaseNumber } from "../../data/PrisonerContext";
+import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
 import {
   CASE_OFFENSES,
   OFFENSE_CLASSIFICATION_MAP,
 } from "../../data/samplePrisoners";
+
+const STATUS_OPTIONS = ["Active", "Inactive", "Isolation", "Medical"];
 
 const EMPTY_FORM = {
   firstName: "",
@@ -23,13 +25,40 @@ const EMPTY_FORM = {
   classification: "Medium",
 };
 
+function getAgeInYears(dobString) {
+  if (!dobString) return -1;
+  const parts = String(dobString).slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return -1;
+  const [year, month, day] = parts;
+  const today = new Date();
+  let age = today.getFullYear() - year;
+  const monthDiff = today.getMonth() + 1 - month;
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < day)) {
+    age -= 1;
+  }
+  return age;
+}
+
+function normalizeUiClassification(level) {
+  if (level === "High" || level === "Maximum") return "Maximum";
+  if (level === "Minimum") return "Minimum";
+  return "Medium";
+}
+
 export default function PrisonerForm() {
   const { id } = useParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
-  const { prisoners, addPrisoner, updatePrisoner } = usePrisoners();
+  const { prisoners, sentences, addPrisoner, updatePrisoner } = usePrisoners();
 
-  const existing = isEdit ? prisoners.find((p) => p.id === id) : null;
+  const existing = isEdit
+    ? prisoners.find(
+        (p) =>
+          String(p.id) === String(id) ||
+          String(p.prisonerID) === String(id) ||
+          p.displayId === id
+      )
+    : null;
 
   const [form, setForm] = useState(() => {
     if (!existing) return EMPTY_FORM;
@@ -37,19 +66,30 @@ export default function PrisonerForm() {
     return {
       ...EMPTY_FORM,
       ...existing,
-      offense: isPreset ? existing.offense : "__other__",
-      customOffense: isPreset ? "" : existing.offense,
-      sentenceYears: String(existing.sentenceYears ?? ""),
+      status: STATUS_OPTIONS.includes(existing.status) ? existing.status : "Active",
+      caseNumber:
+        existing.caseNumber && existing.caseNumber !== "—"
+          ? existing.caseNumber
+          : "",
+      offense: isPreset ? existing.offense : existing.offense ? "__other__" : "",
+      customOffense: isPreset ? "" : existing.offense || "",
+      sentenceYears:
+        existing.sentenceYears && Number(existing.sentenceYears) > 0
+          ? String(existing.sentenceYears)
+          : "",
+      classification: normalizeUiClassification(
+        existing.classification ?? existing.securityClassification
+      ),
     };
   });
 
-  const [offenseSearch, setOffenseSearch] = useState(() => {
-    if (!existing) return "";
-    return existing.offense || "";
-  });
+  const [offenseSearch, setOffenseSearch] = useState(() =>
+    existing ? existing.offense || "" : ""
+  );
   const [showOffenseDropdown, setShowOffenseDropdown] = useState(false);
   const [errors, setErrors] = useState({});
   const [bannerError, setBannerError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const matchingOffenses = useMemo(() => {
     const q = offenseSearch.trim().toLowerCase();
@@ -60,6 +100,38 @@ export default function PrisonerForm() {
         (OFFENSE_CLASSIFICATION_MAP[off] || "").toLowerCase().includes(q)
     );
   }, [offenseSearch]);
+
+  const duplicateCaseWarning = useMemo(() => {
+    const normalized = form.caseNumber.trim().toLowerCase();
+    if (!normalized) return "";
+    const currentId = existing ? Number(existing.id) : null;
+
+    const matchingSentence = (sentences || []).find(
+      (s) =>
+        String(s.caseNumber || "").trim().toLowerCase() === normalized &&
+        Number(s.prisonerID) !== currentId
+    );
+    if (matchingSentence) {
+      const owner = prisoners.find(
+        (p) => Number(p.id) === Number(matchingSentence.prisonerID)
+      );
+      const ownerLabel = owner
+        ? `${owner.firstName} ${owner.lastName} (${owner.displayId || owner.id})`
+        : formatDisplayId("P", matchingSentence.prisonerID);
+      return `Warning: Case/docket number "${form.caseNumber.trim()}" is already assigned to ${ownerLabel}.`;
+    }
+
+    const matchingPrisoner = prisoners.find(
+      (p) =>
+        String(p.caseNumber || "").trim().toLowerCase() === normalized &&
+        Number(p.id) !== currentId
+    );
+    if (matchingPrisoner) {
+      return `Warning: Case/docket number "${form.caseNumber.trim()}" is already assigned to ${matchingPrisoner.firstName} ${matchingPrisoner.lastName} (${matchingPrisoner.displayId || matchingPrisoner.id}).`;
+    }
+
+    return "";
+  }, [form.caseNumber, existing, prisoners, sentences]);
 
   if (isEdit && !existing) {
     return (
@@ -85,11 +157,9 @@ export default function PrisonerForm() {
     setForm((prev) => ({
       ...prev,
       offense: selectedOffense,
-      classification: mappedClass || prev.classification,
-      caseNumber:
-        !isEdit && selectedOffense
-          ? prev.caseNumber || getNextCaseNumber(prisoners)
-          : prev.caseNumber,
+      classification: mappedClass
+        ? normalizeUiClassification(mappedClass)
+        : prev.classification,
     }));
     setOffenseSearch(
       selectedOffense === "__other__" ? "Other (Specify)" : selectedOffense
@@ -104,10 +174,22 @@ export default function PrisonerForm() {
     const nextErrors = {};
     if (!form.firstName.trim()) nextErrors.firstName = "First name is required.";
     if (!form.lastName.trim()) nextErrors.lastName = "Last name is required.";
-    if (!form.dateOfBirth) nextErrors.dateOfBirth = "Date of birth is required.";
+    if (!form.dateOfBirth) {
+      nextErrors.dateOfBirth = "Date of birth is required.";
+    } else if (getAgeInYears(form.dateOfBirth) < 18) {
+      nextErrors.dateOfBirth = "Prisoner must be at least 18 years old.";
+    }
     if (!form.gender) nextErrors.gender = "Gender is required.";
-    if (!form.admissionDate)
+    if (!form.admissionDate) {
       nextErrors.admissionDate = "Admission date is required.";
+    }
+
+    if (!isEdit && !form.caseNumber.trim()) {
+      nextErrors.caseNumber = "Case / docket number is required.";
+    } else if (duplicateCaseWarning) {
+      nextErrors.caseNumber =
+        "Cannot save: this case / docket number is already in use by another prisoner.";
+    }
 
     const resolvedOffense =
       form.offense === "__other__" ? form.customOffense.trim() : form.offense;
@@ -116,18 +198,18 @@ export default function PrisonerForm() {
     }
 
     const years = Number(form.sentenceYears);
-    if (form.sentenceYears === "" || Number.isNaN(years) || years < 0) {
+    if (form.sentenceYears === "" || Number.isNaN(years) || years <= 0) {
       nextErrors.sentenceYears =
-        "Enter a valid sentence duration (0 or more years).";
+        "Sentence duration must be greater than 0 (e.g., 0.1 for ~1 month).";
     }
 
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate() || duplicateCaseWarning) return;
 
     const resolvedOffense =
       form.offense === "__other__" ? form.customOffense.trim() : form.offense;
@@ -139,28 +221,34 @@ export default function PrisonerForm() {
       gender: form.gender,
       address: form.address.trim(),
       admissionDate: form.admissionDate,
+      legalStatus: existing?.legalStatus || "Detained",
+      prisonerCategory: resolvedOffense,
       status: form.status,
-      caseNumber: form.caseNumber || getNextCaseNumber(prisoners),
+      caseNumber: form.caseNumber.trim(),
       offense: resolvedOffense,
       court: form.court.trim(),
       sentenceYears: Number(form.sentenceYears),
       classification: form.classification,
     };
 
+    setSubmitting(true);
     if (isEdit) {
-      const res = updatePrisoner(existing.id, payload);
-      if (res && !res.ok) {
-        setBannerError(res.error);
+      const res = await updatePrisoner(existing.id, payload);
+      setSubmitting(false);
+      if (!res?.ok) {
+        setBannerError(res?.error || "Failed to update prisoner.");
         return;
       }
-      navigate(`/employee/prisoners/${existing.id}`, {
-        state: {
-          releasedRestrictionNotices: res.releasedRestrictionNotices || [],
-        },
-      });
+      navigate(`/employee/prisoners/${existing.id}`);
     } else {
-      const created = addPrisoner(payload);
-      navigate(`/employee/prisoners/${created.id}`);
+      const created = await addPrisoner(payload);
+      setSubmitting(false);
+      if (!created?.ok) {
+        setBannerError(created?.error || "Failed to admit prisoner.");
+        return;
+      }
+      const nextId = created.id || "";
+      navigate(nextId ? `/employee/prisoners/${nextId}` : "/employee/prisoners");
     }
   }
 
@@ -173,7 +261,9 @@ export default function PrisonerForm() {
       <div className="e-head-row">
         <div>
           <h1>
-            {isEdit ? `Edit Prisoner (${existing.id})` : "Admit New Prisoner"}
+            {isEdit
+              ? `Edit Prisoner (${existing.displayId || existing.id})`
+              : "Admit New Prisoner"}
           </h1>
           <p>
             Fields marked with <span className="e-req">*</span> are mandatory
@@ -295,10 +385,11 @@ export default function PrisonerForm() {
                 value={form.status}
                 onChange={(e) => setField("status", e.target.value)}
               >
-                <option value="Active">Active</option>
-                <option value="Isolation">Isolation</option>
-                <option value="Medical">Medical</option>
-                <option value="Released">Released</option>
+                {STATUS_OPTIONS.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -307,7 +398,6 @@ export default function PrisonerForm() {
         <section className="e-card">
           <h2>3. Legal & Case Information</h2>
           <div className="e-form-grid">
-            {/* Searchable Case / Offense Engine */}
             <div className="e-field e-combo-wrap">
               <label htmlFor="offenseSearchInput">
                 Primary Offense (Search & Select) <span className="e-req">*</span>
@@ -319,7 +409,7 @@ export default function PrisonerForm() {
                   type="text"
                   autoComplete="off"
                   className={`e-input ${errors.offense ? "has-err" : ""}`}
-                  placeholder="Type to search offense (e.g. Theft, Burglary, Homicide)..."
+                  placeholder="Type to search offense..."
                   value={offenseSearch}
                   onFocus={() => setShowOffenseDropdown(true)}
                   onChange={(e) => {
@@ -386,14 +476,25 @@ export default function PrisonerForm() {
             </div>
 
             <div className="e-field">
-              <label htmlFor="caseNumber">Case Number</label>
+              <label htmlFor="caseNumber">
+                Case / Docket Number{" "}
+                {!isEdit && <span className="e-req">*</span>}
+              </label>
               <input
                 id="caseNumber"
-                className="e-input"
+                className={`e-input ${errors.caseNumber ? "has-err" : ""}`}
                 value={form.caseNumber}
-                placeholder="Auto-generated upon selecting offense"
-                readOnly
+                placeholder="e.g. CR-2026-0001"
+                onChange={(e) => setField("caseNumber", e.target.value)}
               />
+              {errors.caseNumber && (
+                <span className="e-field-err">{errors.caseNumber}</span>
+              )}
+              {!errors.caseNumber && duplicateCaseWarning && (
+                <span className="e-field-err" style={{ color: "#8A4300" }}>
+                  {duplicateCaseWarning}
+                </span>
+              )}
             </div>
 
             {form.offense === "__other__" && (
@@ -418,7 +519,9 @@ export default function PrisonerForm() {
               <input
                 id="sentenceYears"
                 type="number"
-                min="0"
+                min="0.01"
+                step="0.01"
+                placeholder="e.g. 1 or 0.1"
                 className={`e-input ${errors.sentenceYears ? "has-err" : ""}`}
                 value={form.sentenceYears}
                 onChange={(e) => setField("sentenceYears", e.target.value)}
@@ -456,19 +559,20 @@ export default function PrisonerForm() {
               >
                 <option value="Minimum">Minimum Security</option>
                 <option value="Medium">Medium Security</option>
-                <option value="Maximum">Maximum Security</option>
+                <option value="Maximum">Maximum / High Security</option>
               </select>
-              <span className="e-soft" style={{ fontSize: "12px" }}>
-                Automatically mapped from the selected offense; officers can override if needed.
-              </span>
             </div>
           </div>
         </section>
 
         <div className="e-head-actions">
-          <button type="submit" className="e-btn e-btn-primary">
+          <button type="submit" className="e-btn e-btn-primary" disabled={submitting}>
             <Save size={17} />
-            {isEdit ? "Save Changes" : "Confirm & Admit Prisoner"}
+            {submitting
+              ? "Saving..."
+              : isEdit
+              ? "Save Changes"
+              : "Confirm & Admit Prisoner"}
           </button>
           <Link to="/employee/prisoners" className="e-btn e-btn-outline">
             Cancel

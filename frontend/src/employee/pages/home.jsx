@@ -2,19 +2,19 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Wrench, X } from "lucide-react";
 import { usePrisoners } from "../data/PrisonerContext";
+import { useVisitations } from "../data/VisitationContext";
 
 // First 3 are always shown. The rest appear after "Show all quick options".
 const QUICK_OPTIONS = [
-  { title: "Add new prisoner",           text: "Register an admission and set the security classification.", to: "/employee/prisoners/new" },
-  { title: "Assign prisoner to cell",    text: "Find an eligible cell and check separation conflicts.",      to: "/employee/assignments" },
-  { title: "Log separation restriction", text: "Record who must be kept apart, and why.",                    to: "/employee/restrictions" },
-  { title: "Manage cells & blocks",      text: "Create buildings, blocks, and inspect cell capacity.",       to: "/employee/cells" },
-  { title: "Review visitation requests", text: "Approve or reject pending appointment requests.",            to: "/employee/visitation" },
-  { title: "Check cell occupancy",       text: "View occupancy breakdown across buildings and blocks.",      to: "/employee/cells/occupancy" },
+  { title: "Add new prisoner", text: "Register an admission and set the security classification.", to: "/employee/prisoners/new" },
+  { title: "Assign prisoner to cell", text: "Find an eligible cell and check separation conflicts.", to: "/employee/assignments" },
+  { title: "Log separation restriction", text: "Record who must be kept apart, and why.", to: "/employee/restrictions" },
+  { title: "Manage cells & blocks", text: "Create buildings, blocks, and inspect cell capacity.", to: "/employee/cells" },
+  { title: "Review visitation requests", text: "Approve or reject pending appointment requests.", to: "/employee/visitation" },
+  { title: "Check cell occupancy", text: "View occupancy breakdown across buildings and blocks.", to: "/employee/cells/occupancy" },
 ];
 const QUICK_VISIBLE_COUNT = 3;
 
-// Activity type -> badge tone (classes live in employee.css)
 const TYPE_TONE = {
   Prisoner: "neutral",
   Cell: "success",
@@ -58,7 +58,6 @@ export function AnimatedNumber({ target }) {
   return display;
 }
 
-// Shows "+2 today" / "-1 today". Counters reset every calendar day.
 export function DeltaBadge({ value, suffix = "" }) {
   if (!value || value === 0) return null;
   const isNeg = value < 0;
@@ -102,14 +101,14 @@ export default function Home() {
     cells,
     restrictions,
     activityLog,
-    dailyStats,
     pendingApprovals = 0,
   } = usePrisoners();
+  const { pendingAppointments = [], upcomingAppointments = [] } = useVisitations();
 
-  const [activeModal, setActiveModal] = useState(null); // "unassigned" | "available" | "activity" | "attention"
+  const [activeModal, setActiveModal] = useState(null); // "unassigned" | "available" | "activity" | "attention" | "pending-visits"
   const [showAllQuick, setShowAllQuick] = useState(false);
 
-  const inCustody = prisoners.filter((p) => p.status !== "Released");
+  const inCustody = prisoners.filter((p) => p.status !== "Released" && p.status !== "Inactive");
   const awaitingCell = inCustody.filter((p) => !p.currentCell);
   const activeRestrictions = restrictions.filter((r) => r.status === "Active");
   const maintenanceCells = cells.filter((c) => c.status === "Maintenance");
@@ -126,14 +125,13 @@ export default function Home() {
   );
 
   const recent = [...prisoners]
-    .sort((a, b) => b.admissionDate.localeCompare(a.admissionDate))
+    .sort((a, b) => String(b.admissionDate || "").localeCompare(String(a.admissionDate || "")))
     .slice(0, 4);
 
   const today = new Date().toLocaleDateString("en-US", {
     weekday: "long", month: "long", day: "numeric", year: "numeric",
   });
 
-  // ---------- Needs attention ----------
   const mandatoryConflicts = activeRestrictions.filter(
     (r) =>
       r.level === "Mandatory" &&
@@ -200,6 +198,19 @@ export default function Home() {
       description: "Cell assignment requests require supervisor review and approval before placement is finalized.",
       cta: "Review",
       to: "/employee/assignments",
+    },
+    pendingAppointments.length > 0 && {
+      id: "pending-visits",
+      tone: "warn",
+      count: pendingAppointments.length,
+      shortLabel: "Pending visit requests",
+      label:
+        pendingAppointments.length === 1
+          ? "Visitor appointment request awaiting review"
+          : "Visitor appointment requests awaiting review",
+      description: "Pending visitation requests are waiting for approval or rejection.",
+      cta: "Review visits",
+      to: "/employee/visitation",
     },
     awaitingCell.length > 0 && {
       id: "awaiting",
@@ -276,13 +287,12 @@ export default function Home() {
     .map((a) => `${a.count} ${a.shortLabel}`)
     .join(" • ");
 
-  // ---------- Summary cards ----------
+  // Card shows only pending visit request count; clicking opens full details modal
   const summary = [
     {
       id: "custody",
       label: "Prisoners in custody",
       value: inCustody.length,
-      delta: dailyStats.prisonersDelta,
       note: `${awaitingCell.length} awaiting a cell`,
       onClick: () => setActiveModal("unassigned"),
     },
@@ -290,7 +300,6 @@ export default function Home() {
       id: "spaces",
       label: "Available cell spaces",
       value: availableSpaces,
-      delta: dailyStats.availableSpacesDelta,
       note: `Across ${cellsWithAvailableSpace.length} open cell(s)`,
       onClick: () => setActiveModal("available"),
     },
@@ -298,17 +307,15 @@ export default function Home() {
       id: "restrictions",
       label: "Active separation restrictions",
       value: activeRestrictions.length,
-      delta: dailyStats.restrictionsDelta,
       note: `${regularCells.length} total cells in directory`,
       to: "/employee/restrictions",
     },
     {
       id: "visit-requests",
       label: "Pending visit requests",
-      value: "—",
-      delta: 0,
-      note: "Visitation module pending",
-      to: "/employee/visitation",
+      value: pendingAppointments.length,
+      note: `${pendingAppointments.length} pending request(s)`,
+      onClick: () => setActiveModal("pending-visits"),
     },
   ];
 
@@ -366,7 +373,6 @@ export default function Home() {
                 <div className="e-stat-value">
                   <AnimatedNumber target={s.value} />
                 </div>
-                <DeltaBadge value={s.delta} />
                 <ArrowUpRight className="e-stat-arrow" size={18} aria-hidden="true" />
               </div>
               <div className="e-stat-label">{s.label}</div>
@@ -390,9 +396,6 @@ export default function Home() {
           );
         })}
       </section>
-      <p className="e-soft e-summary-note">
-        Badges like “+2 today” show changes since midnight and reset every day.
-      </p>
 
       <div className="e-home-grid">
         <section aria-labelledby="quick-title">
@@ -487,11 +490,116 @@ export default function Home() {
           </ul>
 
           <h3>Upcoming appointments</h3>
-          <p className="e-empty">
-            No upcoming appointments scheduled yet. This panel will populate once Visitation Management is built.
-          </p>
+          {upcomingAppointments.length === 0 ? (
+            <p className="e-empty">No upcoming approved or checked-in appointments scheduled.</p>
+          ) : (
+            <ul className="e-list">
+              {upcomingAppointments.slice(0, 5).map((appt) => (
+                <li key={appt.id}>
+                  <Link className="e-row" to="/employee/visitation">
+                    <span>
+                      <strong>#{appt.appointmentID}</strong> {appt.visitorName} →{" "}
+                      {appt.prisonerName}
+                    </span>
+                    <span className="e-soft">
+                      {String(appt.appointmentDate).slice(0, 10)} • {appt.startTime}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       </div>
+
+      {/* Modal: Pending Visit Requests Details */}
+      {activeModal === "pending-visits" && (
+        <div className="e-modal-backdrop" onClick={() => setActiveModal(null)}>
+          <div
+            className="e-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pending Visit Requests Details"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="e-modal-head">
+              <div>
+                <h2>Pending Visit Requests ({pendingAppointments.length})</h2>
+                <p className="e-soft" style={{ margin: "2px 0 0" }}>
+                  Full details for appointments awaiting approval or rejection
+                </p>
+              </div>
+              <button
+                type="button"
+                className="e-icon-btn"
+                aria-label="Close modal"
+                onClick={() => setActiveModal(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {pendingAppointments.length === 0 ? (
+              <p className="e-empty" style={{ marginBottom: "16px" }}>
+                There are no pending visit requests right now.
+              </p>
+            ) : (
+              <div className="e-table-wrap" style={{ marginBottom: "16px" }}>
+                <table className="e-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Visitor</th>
+                      <th>Prisoner</th>
+                      <th>Date & Time</th>
+                      <th>Purpose</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingAppointments.map((appt) => (
+                      <tr key={appt.id}>
+                        <td>#{appt.appointmentID}</td>
+                        <td>
+                          <strong>{appt.visitorName}</strong>
+                          <div className="e-soft">{appt.visitorStatus}</div>
+                        </td>
+                        <td>
+                          <strong>{appt.prisonerName}</strong>
+                          <div className="e-soft">{appt.prisonerStatus}</div>
+                        </td>
+                        <td>
+                          <div>{String(appt.appointmentDate).slice(0, 10)}</div>
+                          <div className="e-soft">
+                            {appt.startTime} - {appt.endTime}
+                          </div>
+                        </td>
+                        <td>{appt.purpose || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="e-head-actions">
+              <Link
+                to="/employee/visitation"
+                className="e-btn e-btn-primary"
+                onClick={() => setActiveModal(null)}
+              >
+                Open Visitation Management <ArrowUpRight size={16} />
+              </Link>
+              <button
+                type="button"
+                className="e-btn e-btn-outline"
+                onClick={() => setActiveModal(null)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal 0: All Needs Attention Items */}
       {activeModal === "attention" && (

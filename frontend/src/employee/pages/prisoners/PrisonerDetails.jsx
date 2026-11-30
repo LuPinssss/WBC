@@ -8,7 +8,7 @@ import {
   UserMinus,
   Camera,
 } from "lucide-react";
-import { usePrisoners } from "../../data/PrisonerContext";
+import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
 
 const TABS = [
   { id: "profile", label: "Profile & Case" },
@@ -17,18 +17,58 @@ const TABS = [
   { id: "history", label: "Assignment History" },
 ];
 
+function formatSentenceDuration(prisoner) {
+  const rawStr = String(prisoner?.sentenceYears ?? "").trim();
+  const rawYears = Number(rawStr);
+  const monthsFromDb = Number(prisoner?.sentenceMonths ?? 0);
+
+  if (rawStr === "0.5" && monthsFromDb === 0) return "5 months";
+  if (rawStr === "0.10" && monthsFromDb === 0) return "10 months";
+  if (rawStr === "0.11" && monthsFromDb === 0) return "11 months";
+
+  const wholeYears = Math.floor(Math.max(0, rawYears));
+  const fraction = Number((Math.max(0, rawYears) - wholeYears).toFixed(4));
+  let months = monthsFromDb;
+
+  if (months === 0 && fraction > 0) {
+    months = fraction === 0.5 ? 5 : Math.max(1, Math.floor(fraction * 10));
+  }
+
+  const parts = [];
+  if (wholeYears > 0) {
+    parts.push(`${wholeYears} ${wholeYears === 1 ? "year" : "years"}`);
+  }
+  if (months > 0) {
+    parts.push(`${months} ${months === 1 ? "month" : "months"}`);
+  }
+
+  return parts.length > 0 ? parts.join(", ") : "—";
+}
+
 export default function PrisonerDetails() {
   const { id } = useParams();
   const {
     prisoners,
     cells,
     cellHistory,
+    loading,
     removePrisonerFromCell,
     getActiveRestrictionsForPrisoner,
   } = usePrisoners();
   const [activeTab, setActiveTab] = useState("profile");
+  const [actionError, setActionError] = useState("");
 
-  const prisoner = prisoners.find((p) => p.id === id);
+  const prisoner = prisoners.find(
+    (p) => String(p.id) === String(id) || String(p.prisonerID) === String(id)
+  );
+
+  if (loading && !prisoner) {
+    return (
+      <div className="e-page">
+        <p className="e-empty">Loading prisoner record...</p>
+      </div>
+    );
+  }
 
   if (!prisoner) {
     return (
@@ -41,7 +81,9 @@ export default function PrisonerDetails() {
     );
   }
 
-  const assignedCell = cells.find((c) => c.id === prisoner.currentCell);
+  const assignedCell = cells.find(
+    (c) => String(c.id) === String(prisoner.currentCell)
+  );
   const activeRules = getActiveRestrictionsForPrisoner(prisoner.id);
   const historyRows = cellHistory[prisoner.id] || [];
 
@@ -50,20 +92,25 @@ export default function PrisonerDetails() {
       c.isSingleCell &&
       c.status !== "Maintenance" &&
       c.occupants.length === 0 &&
-      (prisoner.classification === "Maximum"
-        ? c.classification === "Maximum"
-        : c.classification !== "Maximum")
+      (prisoner.classification === "Maximum" || prisoner.classification === "High"
+        ? c.classification === "Maximum" || c.classification === "High"
+        : c.classification !== "Maximum" && c.classification !== "High")
   );
 
-  function handleRemoveFromCell() {
+  async function handleRemoveFromCell() {
+    setActionError("");
+    const cellLabel = assignedCell?.displayId || assignedCell?.name || prisoner.currentCell;
     const ok = window.confirm(
-      `Remove ${prisoner.firstName} ${prisoner.lastName} from ${prisoner.currentCell}? This change will be recorded in their assignment history.`
+      `Remove ${prisoner.firstName} ${prisoner.lastName} from ${cellLabel}? This change will be recorded in their assignment history.`
     );
-    if (ok) {
-      removePrisonerFromCell(
-        prisoner.id,
-        "Removed from cell via Prisoner Details"
-      );
+    if (!ok) return;
+
+    const res = await removePrisonerFromCell(
+      prisoner.id,
+      "Removed from cell via Prisoner Details"
+    );
+    if (res && !res.ok) {
+      setActionError(res.error || "Failed to remove prisoner from cell.");
     }
   }
 
@@ -73,20 +120,28 @@ export default function PrisonerDetails() {
         <ArrowLeft size={16} /> Back to Prisoner List
       </Link>
 
+      {actionError && (
+        <div className="e-alert-box is-danger" role="alert" style={{ marginBottom: 16 }}>
+          {actionError}
+        </div>
+      )}
+
       <div className="e-head-row">
         <div style={{ display: "flex", alignItems: "center", gap: "18px" }}>
           <div className="e-photo-box" aria-label="Inmate photo placeholder">
             <Camera size={26} />
             <span>Inmate Photo</span>
-            <span>{prisoner.id}</span>
+            <span>{prisoner.displayId || prisoner.id}</span>
           </div>
           <div>
             <h1>
               {prisoner.firstName} {prisoner.lastName}
             </h1>
             <p>
-              ID: <strong>{prisoner.id}</strong> • {prisoner.classification}{" "}
-              Security • Status: <strong>{prisoner.status}</strong>
+              ID: <strong>{prisoner.displayId || prisoner.id}</strong> • Case:{" "}
+              <strong>{prisoner.caseNumber || "—"}</strong> •{" "}
+              {prisoner.classification} Security • Status:{" "}
+              <strong>{prisoner.status}</strong>
             </p>
           </div>
         </div>
@@ -102,7 +157,6 @@ export default function PrisonerDetails() {
         </div>
       </div>
 
-      {/* Navigation Tabs */}
       <div
         className="e-tabs"
         role="tablist"
@@ -122,7 +176,6 @@ export default function PrisonerDetails() {
         ))}
       </div>
 
-      {/* Tab 1: Profile & Case */}
       {activeTab === "profile" && (
         <div className="e-detail-grid">
           <section className="e-card">
@@ -136,11 +189,11 @@ export default function PrisonerDetails() {
               </div>
               <div className="e-dl-row">
                 <dt>Date of Birth</dt>
-                <dd>{prisoner.dateOfBirth}</dd>
+                <dd>{prisoner.dateOfBirth || "—"}</dd>
               </div>
               <div className="e-dl-row">
                 <dt>Gender</dt>
-                <dd>{prisoner.gender}</dd>
+                <dd>{prisoner.gender || "—"}</dd>
               </div>
               <div className="e-dl-row">
                 <dt>Address</dt>
@@ -153,16 +206,18 @@ export default function PrisonerDetails() {
             <h2>Legal & Case Information</h2>
             <dl className="e-dl">
               <div className="e-dl-row">
-                <dt>Case Number</dt>
-                <dd>{prisoner.caseNumber}</dd>
+                <dt>Case / Docket Number</dt>
+                <dd>
+                  <strong>{prisoner.caseNumber || "—"}</strong>
+                </dd>
               </div>
               <div className="e-dl-row">
                 <dt>Primary Offense</dt>
-                <dd>{prisoner.offense}</dd>
+                <dd>{prisoner.offense || "—"}</dd>
               </div>
               <div className="e-dl-row">
                 <dt>Sentence Duration</dt>
-                <dd>{prisoner.sentenceYears} years</dd>
+                <dd>{formatSentenceDuration(prisoner)}</dd>
               </div>
               <div className="e-dl-row">
                 <dt>Sentencing Court</dt>
@@ -170,14 +225,13 @@ export default function PrisonerDetails() {
               </div>
               <div className="e-dl-row">
                 <dt>Admission Date</dt>
-                <dd>{prisoner.admissionDate}</dd>
+                <dd>{prisoner.admissionDate || "—"}</dd>
               </div>
             </dl>
           </section>
         </div>
       )}
 
-      {/* Tab 2: Security & Separation */}
       {activeTab === "security" && (
         <section className="e-card" style={{ maxWidth: "680px" }}>
           <h2>Security Classification & Restrictions</h2>
@@ -211,11 +265,13 @@ export default function PrisonerDetails() {
               <ul style={{ margin: "8px 0 12px", paddingLeft: "18px" }}>
                 {activeRules.map((r) => {
                   const otherId =
-                    r.prisonerA === prisoner.id ? r.prisonerB : r.prisonerA;
+                    Number(r.prisonerA) === Number(prisoner.id)
+                      ? r.prisonerB
+                      : r.prisonerA;
                   return (
                     <li key={r.id}>
-                      <strong>{r.id}</strong> ({r.level}) with{" "}
-                      <strong>{otherId}</strong>: {r.reason}
+                      <strong>{r.displayId || r.id}</strong> ({r.level}) with{" "}
+                      <strong>{formatDisplayId("P", otherId)}</strong>: {r.reason}
                     </li>
                   );
                 })}
@@ -228,15 +284,14 @@ export default function PrisonerDetails() {
         </section>
       )}
 
-      {/* Tab 3: Cell Assignment */}
       {activeTab === "cell" && (
         <section className="e-card" style={{ maxWidth: "680px" }}>
           <h2>Current Cell Assignment</h2>
 
-          {/* Single-Cell Housing Recommendation */}
           <div className="e-alert-box" style={{ marginBottom: "16px" }}>
             <strong>Recommended Housing Type:</strong>{" "}
             {prisoner.classification === "Maximum" ||
+            prisoner.classification === "High" ||
             prisoner.status === "Isolation" ||
             activeRules.length > 0 ? (
               <>
@@ -247,7 +302,9 @@ export default function PrisonerDetails() {
                   <span>
                     Available single cell(s):{" "}
                     <strong>
-                      {singleCellCandidates.map((c) => c.id).join(", ")}
+                      {singleCellCandidates
+                        .map((c) => c.displayId || c.name || c.id)
+                        .join(", ")}
                     </strong>
                     .
                   </span>
@@ -274,7 +331,7 @@ export default function PrisonerDetails() {
               <p>
                 Currently housed in{" "}
                 <Link to={`/employee/cells/${prisoner.currentCell}`}>
-                  <strong>{prisoner.currentCell}</strong>
+                  <strong>{assignedCell?.displayId || prisoner.currentCell}</strong>
                 </Link>
                 {assignedCell ? ` (${assignedCell.name})` : ""}.
               </p>
@@ -282,7 +339,7 @@ export default function PrisonerDetails() {
                 <div className="e-alert-box" style={{ marginTop: 12 }}>
                   <strong>Temporary Maintenance Transfer:</strong> Relocated
                   temporarily from{" "}
-                  <strong>{prisoner.tempMaintenanceFrom}</strong> while
+                  <strong>{formatDisplayId("C", prisoner.tempMaintenanceFrom)}</strong> while
                   maintenance is underway.
                 </div>
               )}
@@ -318,7 +375,6 @@ export default function PrisonerDetails() {
         </section>
       )}
 
-      {/* Tab 4: Assignment History */}
       {activeTab === "history" && (
         <div className="e-table-wrap">
           <table className="e-table">
@@ -331,16 +387,24 @@ export default function PrisonerDetails() {
               </tr>
             </thead>
             <tbody>
-              {historyRows.map((h) => (
-                <tr key={h.id}>
-                  <td>{h.date}</td>
-                  <td>
-                    <strong>{h.cell}</strong>
+              {historyRows.length === 0 ? (
+                <tr>
+                  <td colSpan={4} style={{ textAlign: "center", padding: "24px" }}>
+                    No assignment history recorded in this session yet.
                   </td>
-                  <td>{h.action}</td>
-                  <td>{h.officer}</td>
                 </tr>
-              ))}
+              ) : (
+                historyRows.map((h) => (
+                  <tr key={h.id}>
+                    <td>{h.date}</td>
+                    <td>
+                      <strong>{h.cell}</strong>
+                    </td>
+                    <td>{h.action}</td>
+                    <td>{h.officer}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

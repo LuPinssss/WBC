@@ -13,7 +13,21 @@ using WBC.api.Mapping;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
 
+using WBC.api.Services.AI;
+
 var builder = WebApplication.CreateBuilder(args);
+
+// Allow any origin/port/device during development
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("DevCorsPolicy", policy =>
+    {
+        policy.AllowAnyOrigin()
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .WithExposedHeaders("X-Total-Count");
+    });
+});
 
 // Register services
 builder.Services.AddEndpointsApiExplorer();
@@ -124,6 +138,7 @@ builder.Services
 
 // Authorization
 builder.Services.AddAuthorization();
+
 // Login rate limiting
 builder.Services.AddRateLimiter(options =>
 {
@@ -147,6 +162,7 @@ builder.Services.AddRateLimiter(options =>
         );
     });
 });
+
 // Swagger Bearer Authentication
 builder.Services.AddSwaggerGen(options =>
 {
@@ -176,6 +192,16 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
+builder.Services.AddScoped<CellEligibilityAndFallbackService>();
+builder.Services.AddHttpClient<GeminiCellRankerService>();
+builder.Services.AddSingleton<MongoAiRepository>();
+
+// Password hashing
+builder.Services.AddScoped<IPasswordHasher<user>, PasswordHasher<user>>();
+
+// In-memory cache for password reset tokens
+builder.Services.AddMemoryCache();
+
 var app = builder.Build();
 
 // Configure HTTP request pipeline
@@ -185,8 +211,8 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.UseHttpsRedirection();
 app.UseRouting();
+app.UseCors("DevCorsPolicy");
 app.UseRateLimiter();
 // Authentication must come before Authorization
 app.UseAuthentication();

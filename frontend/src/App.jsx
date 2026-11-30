@@ -1,3 +1,4 @@
+
 import { lazy, Suspense, useEffect, useState } from "react";
 import HeroPanel from "./components/HeroPanel";
 import AuthTabs from "./components/AuthTabs";
@@ -6,45 +7,128 @@ import SignupForm from "./components/SignupForm";
 import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
+import { getAuthSession, setAuthSession } from "./api/client";
 import VisitorApp from "./visitor/VisitorApp";
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
 const EmployeeApp = lazy(() => import("./employee/EmployeeApp.jsx"));
 const SuperAdminApp = lazy(() => import("./SuperAdminApp.jsx"));
 
+function normalizeRole(rawRole) {
+  return String(rawRole || "").trim().toLowerCase();
+}
+
+function buildSession(userData, existingSession) {
+  const base =
+    existingSession && typeof existingSession === "object"
+      ? existingSession
+      : {};
+
+  const raw = userData && typeof userData === "object" ? userData : {};
+
+  const firstName =
+    raw.firstName ?? raw.FirstName ?? base.firstName ?? "";
+
+  const lastName =
+    raw.lastName ?? raw.LastName ?? base.lastName ?? "";
+
+  const fullName =
+    raw.fullName ||
+    raw.name ||
+    `${firstName} ${lastName}`.trim() ||
+    base.fullName ||
+    "";
+
+  return {
+    ...base,
+    ...raw,
+    userID: raw.userID ?? raw.UserID ?? base.userID ?? null,
+    visitorID: raw.visitorID ?? raw.VisitorID ?? base.visitorID ?? null,
+    firstName,
+    lastName,
+    fullName,
+    email: raw.email ?? raw.Email ?? base.email ?? "",
+    phone:
+      raw.contactNumber ??
+      raw.ContactNumber ??
+      raw.phone ??
+      base.phone ??
+      "",
+    role: raw.role ?? raw.Role ?? base.role ?? "",
+    token: raw.token ?? raw.Token ?? base.token ?? "",
+  };
+}
+
 export default function App() {
   const [mode, setMode] = useAuthMode();
   const [theme, toggleTheme] = useTheme();
-  const [isAdmin, setIsAdmin] = useState(window.location.hash === "#/admin");
-  const [isSuperAdmin, setIsSuperAdmin] = useState(window.location.hash === "#/superadmin");
+
+  const [hash, setHash] = useState(window.location.hash);
+
+  const [authUser, setAuthUser] = useState(() => {
+    const saved = getAuthSession();
+    return saved?.token ? saved : null;
+  });
+
   const [visitorUser, setVisitorUser] = useState(null);
 
   useEffect(() => {
-    const onHash = () => {
-      setIsAdmin(window.location.hash === "#/admin");
-      setIsSuperAdmin(window.location.hash === "#/superadmin");
+    const onHashChange = () => {
+      setHash(window.location.hash);
     };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+
+    window.addEventListener("hashchange", onHashChange);
+
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+    };
   }, []);
 
-  if (window.location.pathname.startsWith("/employee")) {
-    return (
-      <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
-        <EmployeeApp theme={theme} onToggleTheme={toggleTheme} />
-      </Suspense>
-    );
+  const role = normalizeRole(authUser?.role);
+
+  const isEmployeePath =
+    window.location.pathname.startsWith("/employee");
+
+  const isAdminHash = hash === "#/admin";
+  const isSuperAdminHash = hash === "#/superadmin";
+
+  // 1. Employee portal
+  if (isEmployeePath) {
+    if (authUser?.token && role === "visitor") {
+      window.history.replaceState({}, "", "/");
+    } else {
+      return (
+        <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
+          <EmployeeApp
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        </Suspense>
+      );
+    }
   }
 
-  if (isSuperAdmin) {
+  // 2. Super Admin portal
+  if (isSuperAdminHash && authUser?.token && role === "super admin") {
     return (
-      <Suspense fallback={<div style={{ padding: 24 }}>Loading Super Admin Console...</div>}>
+      <Suspense
+        fallback={
+          <div style={{ padding: 24 }}>
+            Loading Super Admin Console...
+          </div>
+        }
+      >
         <SuperAdminApp />
       </Suspense>
     );
   }
 
-  if (isAdmin) {
+  // 3. Administrator portal
+  if (
+    isAdminHash &&
+    authUser?.token &&
+    role === "administrator"
+  ) {
     return (
       <Suspense fallback={null}>
         <AdminApp />
@@ -52,51 +136,107 @@ export default function App() {
     );
   }
 
-  if (visitorUser) {
+  // 4. Visitor portal
+  if (authUser?.token && role === "visitor") {
     return (
       <VisitorApp
-        currentUser={visitorUser}
-        onLogout={() => setVisitorUser(null)}
+        currentUser={authUser}
+        onLogout={() => {
+          setAuthSession(null);
+          setAuthUser(null);
+          setVisitorUser(null);
+          window.location.hash = "";
+        }}
       />
     );
   }
 
-  const handleLoginSuccess = (userData) => {
-    const role = String(userData?.role || "").toLowerCase();
-    if (role === "super admin") {
-      window.location.hash = "#/superadmin";
-      setIsSuperAdmin(true);
+  const handleAuthSuccess = (userData) => {
+    const session = buildSession(userData, getAuthSession());
+    const nextRole = normalizeRole(session.role);
+
+    if (!session.token || !nextRole) {
+      console.error("Login response is missing a token or role.");
       return;
     }
-    if (role === "administrator") {
+
+    setAuthSession(session);
+    setAuthUser(session);
+
+    if (nextRole === "visitor") {
+      setVisitorUser(session);
+
+      if (window.location.hash) {
+        window.location.hash = "";
+      }
+
+      if (window.location.pathname.startsWith("/employee")) {
+        window.history.replaceState({}, "", "/");
+      }
+
+      return;
+    }
+
+    if (nextRole === "personnel") {
+      if (window.location.hash) {
+        window.location.hash = "";
+      }
+
+      window.location.assign("/employee/home");
+      return;
+    }
+
+    if (nextRole === "administrator") {
+      if (window.location.pathname.startsWith("/employee")) {
+        window.history.replaceState({}, "", "/");
+      }
+
       window.location.hash = "#/admin";
-      setIsAdmin(true);
+      setHash("#/admin");
       return;
     }
-    if (role === "personnel") {
-      window.location.pathname = "/employee";
+
+    if (nextRole === "super admin") {
+      if (window.location.pathname.startsWith("/employee")) {
+        window.history.replaceState({}, "", "/");
+      }
+
+      window.location.hash = "#/superadmin";
+      setHash("#/superadmin");
       return;
     }
-    setVisitorUser(userData);
+
+    setAuthSession(null);
+    setAuthUser(null);
+    console.error("Unsupported account role:", nextRole);
   };
 
   return (
     <div className="shell">
       <HeroPanel />
+
       <main className="panel">
-        <ThemeToggle theme={theme} onToggle={toggleTheme} />
+        <ThemeToggle
+          theme={theme}
+          onToggle={toggleTheme}
+        />
+
         <div className="box">
-          <AuthTabs mode={mode} onChange={setMode} />
+          <AuthTabs
+            mode={mode}
+            onChange={setMode}
+          />
+
           <div className="pane" key={mode}>
             {mode === "login" ? (
               <LoginForm
                 onSwitchMode={setMode}
-                onSuccess={handleLoginSuccess}
+                onSuccess={handleAuthSuccess}
               />
             ) : (
               <SignupForm
                 onSwitchMode={setMode}
-                onSuccess={(userData) => setVisitorUser(userData)}
+                onSuccess={handleAuthSuccess}
               />
             )}
           </div>

@@ -15,6 +15,7 @@ import { getTankClass } from "./CellList";
 
 export default function CellDetails() {
   const { id } = useParams();
+  const numericId = Number(id);
   const location = useLocation();
   const fromOccupancy = location.state?.fromOccupancy || null;
 
@@ -27,8 +28,9 @@ export default function CellDetails() {
 
   const [showBringBackModal, setShowBringBackModal] = useState(false);
   const [occupantQuery, setOccupantQuery] = useState("");
+  const [actionError, setActionError] = useState("");
 
-  const cell = cells.find((c) => c.id === id);
+  const cell = cells.find((c) => Number(c.id) === numericId || String(c.id) === id);
 
   const backTo = fromOccupancy
     ? "/employee/cells/occupancy"
@@ -50,7 +52,7 @@ export default function CellDetails() {
   }
 
   const displacedPrisoners = prisoners.filter(
-    (p) => p.tempMaintenanceFrom === cell.id
+    (p) => Number(p.tempMaintenanceFrom) === Number(cell.id)
   );
 
   const pct =
@@ -61,27 +63,37 @@ export default function CellDetails() {
   const q = occupantQuery.trim().toLowerCase();
   const visibleOccupants = cell.occupants.filter((pid) => {
     if (!q) return true;
-    const p = prisoners.find((item) => item.id === pid);
-    const hay = `${pid} ${p?.firstName || ""} ${p?.lastName || ""} ${
-      p?.offense || ""
-    } ${p?.classification || ""}`.toLowerCase();
+    const p = prisoners.find((item) => Number(item.id) === Number(pid));
+    const hay = `${pid} ${p?.displayId || ""} ${p?.firstName || ""} ${
+      p?.lastName || ""
+    } ${p?.offense || ""} ${p?.classification || ""}`.toLowerCase();
     return hay.includes(q);
   });
 
-  function handleRemoveOccupant(prisoner) {
+  async function handleRemoveOccupant(prisoner) {
+    setActionError("");
     const ok = window.confirm(
-      `Remove ${prisoner.firstName} ${prisoner.lastName} (${prisoner.id}) from ${cell.id}?`
+      `Remove ${prisoner.firstName} ${prisoner.lastName} (${prisoner.displayId || prisoner.id}) from ${cell.displayId || cell.id}?`
     );
     if (ok) {
-      removePrisonerFromCell(
+      const res = await removePrisonerFromCell(
         prisoner.id,
-        `Removed from ${cell.id} via Cell Details`
+        `Removed from ${cell.displayId || cell.id} via Cell Details`
       );
+      if (!res?.ok) setActionError(res?.error || "Failed to remove occupant.");
     }
   }
 
-  function handleConfirmBringBack() {
-    bringBackMaintenancePrisoners(cell.id);
+  async function handleConfirmBringBack() {
+    setActionError("");
+    const res = await bringBackMaintenancePrisoners(
+      cell.id,
+      displacedPrisoners.map((p) => p.id)
+    );
+    if (!res?.ok) {
+      setActionError(res?.error || "Failed to complete maintenance return.");
+      return;
+    }
     setShowBringBackModal(false);
   }
 
@@ -95,7 +107,7 @@ export default function CellDetails() {
         <div>
           <h1>{cell.name}</h1>
           <p>
-            Cell ID: <strong>{cell.id}</strong> • {cell.classification}{" "}
+            Cell ID: <strong>{cell.displayId || cell.id}</strong> • {cell.classification}{" "}
             Security • Status: <strong>{cell.status}</strong>
           </p>
         </div>
@@ -120,6 +132,12 @@ export default function CellDetails() {
           </Link>
         </div>
       </div>
+
+      {actionError && (
+        <div className="e-alert-box is-danger" role="alert">
+          {actionError}
+        </div>
+      )}
 
       {cell.status === "Maintenance" && (
         <div className="e-alert-box">
@@ -187,7 +205,7 @@ export default function CellDetails() {
           <dl className="e-dl">
             <div className="e-dl-row">
               <dt>Cell ID</dt>
-              <dd>{cell.id}</dd>
+              <dd>{cell.displayId || cell.id}</dd>
             </div>
             <div className="e-dl-row">
               <dt>Building</dt>
@@ -246,7 +264,7 @@ export default function CellDetails() {
               style={{ maxHeight: "340px", overflowY: "auto" }}
             >
               {visibleOccupants.map((pid) => {
-                const p = prisoners.find((item) => item.id === pid);
+                const p = prisoners.find((item) => Number(item.id) === Number(pid));
                 return (
                   <li
                     key={pid}
@@ -259,15 +277,15 @@ export default function CellDetails() {
                   >
                     <div>
                       <Link
-                        to={`/employee/prisoners/${pid}`}
+                        to={`/employee/prisoners/${p?.id ?? pid}`}
                         style={{ fontWeight: 600, color: "var(--e-indigo)" }}
                       >
-                        {pid} —{" "}
+                        {p?.displayId || pid} —{" "}
                         {p ? `${p.firstName} ${p.lastName}` : "Unknown"}
                       </Link>
                       {p && (
                         <div className="e-soft" style={{ fontSize: "12px" }}>
-                          {p.offense} • {p.classification}
+                          {p.offense || p.prisonerCategory || "Detained"} • {p.classification}
                           {p.tempMaintenanceFrom &&
                             ` • Temp from ${p.tempMaintenanceFrom}`}
                         </div>
@@ -293,7 +311,6 @@ export default function CellDetails() {
         </section>
       </div>
 
-      {/* Bring Back Prisoners Comparison Modal */}
       {showBringBackModal && (
         <div
           className="e-modal-backdrop"
@@ -311,7 +328,7 @@ export default function CellDetails() {
                 <h2>Complete Maintenance & Return Prisoners</h2>
                 <p className="e-soft" style={{ margin: "2px 0 0" }}>
                   Review displaced inmates before finalizing their return to{" "}
-                  <strong>{cell.id}</strong>
+                  <strong>{cell.displayId || cell.id}</strong>
                 </p>
               </div>
               <button
@@ -335,17 +352,17 @@ export default function CellDetails() {
                 <div className="e-stat-value" style={{ fontSize: "30px" }}>
                   {Math.min(
                     displacedPrisoners.length,
-                    cell.capacity - cell.occupants.length
+                    Math.max(0, cell.capacity - cell.occupants.length)
                   )}
                 </div>
-                <div className="e-stat-label">Returning to {cell.id}</div>
+                <div className="e-stat-label">Returning to {cell.displayId || cell.id}</div>
               </div>
             </div>
 
             {displacedPrisoners.length === 0 ? (
               <p className="e-empty" style={{ marginBottom: "16px" }}>
                 No prisoners are currently marked as temporarily transferred
-                from {cell.id}. Confirming will set {cell.id} back to
+                from {cell.displayId || cell.id}. Confirming will set {cell.displayId || cell.id} back to
                 Available.
               </p>
             ) : (
@@ -363,12 +380,12 @@ export default function CellDetails() {
                     {displacedPrisoners.map((p) => (
                       <tr key={p.id}>
                         <td>
-                          <strong>{p.id}</strong>
+                          <strong>{p.displayId || p.id}</strong>
                         </td>
                         <td>{p.lastName}</td>
                         <td>{p.currentCell || "Unassigned"}</td>
                         <td>
-                          <strong>{cell.id}</strong>
+                          <strong>{cell.displayId || cell.id}</strong>
                         </td>
                       </tr>
                     ))}

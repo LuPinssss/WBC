@@ -1569,3 +1569,25 @@
   color: var(--sa-navy-primary);
   border-color: var(--sa-border);
 }
+
+/* Occupancy bars (Dashboard chart 4 and Cell Management table) */
+.sa-occupancy-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sa-meter-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 160px;
+}
+
+.sa-meter-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.8rem;
+}

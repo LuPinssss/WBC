@@ -15,6 +15,7 @@ import SeparationManagement from "./pages/superadmin/SeparationManagement";
 import VisitorManagement from "./pages/superadmin/VisitorManagement";
 import VisitationManagement from "./pages/superadmin/VisitationManagement";
 import Analytics from "./pages/superadmin/Analytics";
+import WarehouseBI from "./pages/superadmin/WarehouseBI";
 import AuditLogs from "./pages/superadmin/AuditLogs";
 import SystemMonitoring from "./pages/superadmin/SystemMonitoring";
 
@@ -328,6 +329,9 @@ export default function SuperAdminApp() {
           refreshSignal={refreshSignal}
         />
       );
+    }
+    if (activeRoute === "analytics-warehouse") {
+      return <WarehouseBI refreshSignal={refreshSignal} />;
     }
     if (activeRoute.startsWith("analytics-")) {
       return <Analytics subView={activeRoute} refreshSignal={refreshSignal} />;

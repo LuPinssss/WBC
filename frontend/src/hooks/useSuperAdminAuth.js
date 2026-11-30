@@ -141,6 +141,8 @@ export function useSuperAdminAuth() {
       error: "",
     });
     window.location.hash = "";
+    // Reset App.jsx's in-memory session too, otherwise #/superadmin stays reachable until refresh.
+    window.location.reload();
   }, []);
 
   return {

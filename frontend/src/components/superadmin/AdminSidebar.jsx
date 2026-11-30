@@ -105,6 +105,7 @@ export const SUPERADMIN_NAV_SECTIONS = [
     title: "H. Analytics & Reports",
     icon: BarChart3,
     items: [
+      { key: "analytics-warehouse", label: "Warehouse BI" },
       { key: "analytics-overview", label: "Operational Overview" },
       { key: "analytics-monthly", label: "Monthly Assignment Trends" },
       { key: "analytics-classification", label: "Assignment by Classification" },

@@ -1,13 +1,44 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:5214").replace(/\/+$/, "");
+// Accept either env name. The main login client (api/client.js) uses VITE_API_URL
+// with a trailing /api, so strip it here because every path below already starts with /api.
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL ||
+  import.meta.env.VITE_API_URL ||
+  "http://localhost:5214"
+)
+  .replace(/\/+$/, "")
+  .replace(/\/api$/i, "");
 const TOKEN_STORAGE_KEY = "wbc_jwt_token";
 const USER_STORAGE_KEY = "wbc_auth_user";
+// Session written by the main login page (api/client.js -> setAuthSession).
+const MAIN_SESSION_KEY = "wbc_auth";
+
+function readMainSessionToken() {
+  try {
+    return JSON.parse(localStorage.getItem(MAIN_SESSION_KEY) || "null")?.token || "";
+  } catch {
+    return "";
+  }
+}
 
 export function getStoredToken() {
-  return sessionStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  return (
+    sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
+    localStorage.getItem(TOKEN_STORAGE_KEY) ||
+    // Reuse the token from the main portal sign-in so Super Admins are not asked to log in twice.
+    readMainSessionToken()
+  );
+}
+
+// Clears only this console's own keys (used before saving a new session from the fallback login gate).
+function clearOwnSession() {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  localStorage.removeItem(USER_STORAGE_KEY);
+  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  sessionStorage.removeItem(USER_STORAGE_KEY);
 }
 
 export function setStoredSession(token, user, remember = false) {
-  clearStoredSession();
+  clearOwnSession();
   const storage = remember ? localStorage : sessionStorage;
   storage.setItem(TOKEN_STORAGE_KEY, token);
   if (user) {
@@ -15,11 +46,10 @@ export function setStoredSession(token, user, remember = false) {
   }
 }
 
+// Full sign-out: also removes the main portal session so logout really logs out.
 export function clearStoredSession() {
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-  localStorage.removeItem(USER_STORAGE_KEY);
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  sessionStorage.removeItem(USER_STORAGE_KEY);
+  clearOwnSession();
+  localStorage.removeItem(MAIN_SESSION_KEY);
 }
 
 /**
@@ -388,6 +418,11 @@ export const wbcApi = {
     getAll: (page = 1, pageSize = 20) =>
       request(`/api/AuditLogs?page=${page}&pageSize=${pageSize}`),
     getById: (id) => request(`/api/AuditLogs/${id}`),
+  },
+
+  // 13. WarehouseController (/api/warehouse) - read-only BI data from wbc_warehouse_restored
+  warehouse: {
+    analytics: () => request("/api/warehouse/analytics"),
   },
 
   // 12. ReportsController (/api/Reports)

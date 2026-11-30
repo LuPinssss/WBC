@@ -196,6 +196,12 @@ builder.Services.AddScoped<CellEligibilityAndFallbackService>();
 builder.Services.AddHttpClient<GeminiCellRankerService>();
 builder.Services.AddSingleton<MongoAiRepository>();
 
+// Password hashing
+builder.Services.AddScoped<IPasswordHasher<user>, PasswordHasher<user>>();
+
+// In-memory cache for password reset tokens
+builder.Services.AddMemoryCache();
+
 var app = builder.Build();
 
 // Configure HTTP request pipeline

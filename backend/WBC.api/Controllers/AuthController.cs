@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using MySqlConnector;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -7,12 +8,27 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
 using WBC.api.Services;
 using WBC.api.Data;
 using WBC.api.Models.DTOs.Auth;
 using WBC.api.Models.Entities;
 
 namespace WBC.api.Controllers;
+
+public class ForgotPasswordDto
+{
+    public string Email { get; set; } = string.Empty;
+}
+
+public class ResetPasswordDto
+{
+    public string Email { get; set; } = string.Empty;
+    public string Token { get; set; } = string.Empty;
+    public string NewPassword { get; set; } = string.Empty;
+}
+
+public sealed record PasswordResetEntry(int UserId, string Token);
 
 [ApiController]
 [Route("api/[controller]")]
@@ -22,17 +38,20 @@ public class AuthController : ControllerBase
     private readonly IPasswordHasher<user> _passwordHasher;
     private readonly IConfiguration _configuration;
     private readonly IEncryptionService _encryptionService;
+    private readonly IMemoryCache _cache;
 
     public AuthController(
         WbcDbContext context,
         IPasswordHasher<user> passwordHasher,
         IConfiguration configuration,
-        IEncryptionService encryptionService)
+        IEncryptionService encryptionService,
+        IMemoryCache cache)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
         _encryptionService = encryptionService;
+        _cache = cache;
     }
 
     // REGISTER VISITOR
@@ -147,7 +166,7 @@ public class AuthController : ControllerBase
                   && mysqlException.Number == 1062)
         {
             await transaction.RollbackAsync();
-        
+
             return Conflict(new
             {
                 message = "Unable to complete registration. Please check your information and try again."
@@ -159,7 +178,7 @@ public class AuthController : ControllerBase
             throw;
         }
     }
-    
+
     // LOGIN
     [AllowAnonymous]
     [EnableRateLimiting("LoginPolicy")]
@@ -201,7 +220,7 @@ public class AuthController : ControllerBase
         try
         {
             // Lock the account row to prevent concurrent counter updates.
-           var lockedUsers = await _context.users
+            var lockedUsers = await _context.users
                 .FromSqlInterpolated(
                     $"SELECT * FROM users WHERE UserID = {userID.Value} FOR UPDATE"
                 )
@@ -329,6 +348,104 @@ public class AuthController : ControllerBase
         }
     }
 
+    // FORGOT PASSWORD
+    [AllowAnonymous]
+    [HttpPost("forgot-password")]
+    public async Task<IActionResult> ForgotPassword(ForgotPasswordDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Email))
+        {
+            return BadRequest(new { message = "Email is required." });
+        }
+
+        var email = dto.Email.Trim().ToLowerInvariant();
+        var existingUser = await _context.users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Email == email && u.IsActive == true);
+
+        if (existingUser == null)
+        {
+            return Ok(new
+            {
+                message = "If an active account matches that email, a password reset token has been generated."
+            });
+        }
+
+        var rawToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+        var cacheKey = $"pwd_reset:{email}";
+
+        _cache.Set(
+            cacheKey,
+            new PasswordResetEntry(existingUser.UserID, rawToken),
+            TimeSpan.FromMinutes(15)
+        );
+
+        return Ok(new
+        {
+            message = "Reset token generated. Valid for 15 minutes.",
+            resetToken = rawToken,
+            expiresInMinutes = 15
+        });
+    }
+
+    // RESET PASSWORD
+    [AllowAnonymous]
+    [HttpPost("reset-password")]
+    public async Task<IActionResult> ResetPassword(ResetPasswordDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Email) ||
+            string.IsNullOrWhiteSpace(dto.Token) ||
+            string.IsNullOrWhiteSpace(dto.NewPassword))
+        {
+            return BadRequest(new
+            {
+                message = "Email, reset token, and new password are required."
+            });
+        }
+
+        if (dto.NewPassword.Length < 8)
+        {
+            return BadRequest(new
+            {
+                message = "New password must contain at least 8 characters."
+            });
+        }
+
+        var email = dto.Email.Trim().ToLowerInvariant();
+        var cacheKey = $"pwd_reset:{email}";
+
+        if (!_cache.TryGetValue(cacheKey, out PasswordResetEntry? entry) ||
+            entry is null ||
+            !string.Equals(entry.Token, dto.Token.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new
+            {
+                message = "Invalid or expired password reset token."
+            });
+        }
+
+        var targetUserId = entry.UserId;
+
+        var account = await _context.users
+            .FirstOrDefaultAsync(u => u.UserID == targetUserId && u.IsActive == true);
+
+        if (account == null)
+        {
+            return NotFound(new { message = "Account not found." });
+        }
+
+        account.PasswordHash = _passwordHasher.HashPassword(account, dto.NewPassword);
+        account.FailedLoginAttempts = 0;
+        account.LockoutEnd = null;
+
+        await _context.SaveChangesAsync();
+        _cache.Remove(cacheKey);
+
+        return Ok(new
+        {
+            message = "Password has been reset successfully. You can now sign in."
+        });
+    }
 
     // GENERATE JWT
     private string GenerateJwtToken(user account, string role)

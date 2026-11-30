@@ -3,10 +3,12 @@ import Icon from "./Icon";
 import InputField from "./InputField";
 import FormMessage from "./FormMessage";
 import { validateLogin } from "../utils/validation";
+import { parseJwtPayload, setStoredSession, wbcApi } from "../services/wbcApi";
 
-export default function LoginForm({ onSwitchMode }) {
+export default function LoginForm({ onSwitchMode, onSuccess }) {
   const [values, setValues] = useState({ username: "", password: "" });
   const [rememberMe, setRememberMe] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
 
   const handleChange = (event) => {
@@ -14,7 +16,7 @@ export default function LoginForm({ onSwitchMode }) {
     setValues((current) => ({ ...current, [name]: value }));
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     const error = validateLogin(values);
@@ -23,8 +25,44 @@ export default function LoginForm({ onSwitchMode }) {
       return;
     }
 
-    // TODO: replace with a real API call.
+    setSubmitting(true);
     setMessage({ type: "ok", text: `Signing in as ${values.username.trim()}…` });
+
+    try {
+      const res = await wbcApi.auth.login({
+        email: values.username.trim(),
+        username: values.username.trim(),
+        password: values.password,
+      });
+
+      const token =
+        res?.token || res?.accessToken || res?.jwt || (typeof res === "string" ? res : "");
+      if (!token) {
+        throw new Error("Server did not return a JWT authentication token.");
+      }
+
+      const claims = parseJwtPayload(token);
+      const userPayload = {
+        ...(res?.user || {}),
+        userId: res?.user?.userID ?? res?.user?.userId ?? claims?.userId,
+        email: res?.user?.email || claims?.email || values.username.trim(),
+        name: res?.user?.fullName || claims?.name || values.username.trim(),
+        role: res?.user?.roleName || res?.role || claims?.role || "Visitor",
+      };
+
+      setStoredSession(token, userPayload, rememberMe);
+
+      if (onSuccess) {
+        onSuccess(userPayload);
+      }
+    } catch (err) {
+      setMessage({
+        type: "err",
+        text: err.message || "Invalid credentials or backend unavailable.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -69,8 +107,8 @@ export default function LoginForm({ onSwitchMode }) {
         </button>
       </div>
 
-      <button type="submit" className="primary">
-        Login <Icon name="login" />
+      <button type="submit" className="primary" disabled={submitting}>
+        {submitting ? "Signing In..." : "Login"} <Icon name="login" />
       </button>
 
       <div className="or">OR</div>

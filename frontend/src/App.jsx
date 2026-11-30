@@ -6,19 +6,24 @@ import SignupForm from "./components/SignupForm";
 import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
-import VisitorApp from './visitor/VisitorApp';
+import VisitorApp from "./visitor/VisitorApp";
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
 const EmployeeApp = lazy(() => import("./employee/EmployeeApp.jsx"));
+const SuperAdminApp = lazy(() => import("./SuperAdminApp.jsx"));
 
 export default function App() {
   const [mode, setMode] = useAuthMode();
   const [theme, toggleTheme] = useTheme();
   const [isAdmin, setIsAdmin] = useState(window.location.hash === "#/admin");
-  const [visitorUser, setVisitorUser] = useState(null); // <-- Add state for logged-in/signed-up visitor
+  const [isSuperAdmin, setIsSuperAdmin] = useState(window.location.hash === "#/superadmin");
+  const [visitorUser, setVisitorUser] = useState(null);
 
   useEffect(() => {
-    const onHash = () => setIsAdmin(window.location.hash === "#/admin");
+    const onHash = () => {
+      setIsAdmin(window.location.hash === "#/admin");
+      setIsSuperAdmin(window.location.hash === "#/superadmin");
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -27,6 +32,14 @@ export default function App() {
     return (
       <Suspense fallback={<div>Loading Employee Dashboard...</div>}>
         <EmployeeApp theme={theme} onToggleTheme={toggleTheme} />
+      </Suspense>
+    );
+  }
+
+  if (isSuperAdmin) {
+    return (
+      <Suspense fallback={<div style={{ padding: 24 }}>Loading Super Admin Console...</div>}>
+        <SuperAdminApp />
       </Suspense>
     );
   }
@@ -48,6 +61,25 @@ export default function App() {
     );
   }
 
+  const handleLoginSuccess = (userData) => {
+    const role = String(userData?.role || "").toLowerCase();
+    if (role === "super admin") {
+      window.location.hash = "#/superadmin";
+      setIsSuperAdmin(true);
+      return;
+    }
+    if (role === "administrator") {
+      window.location.hash = "#/admin";
+      setIsAdmin(true);
+      return;
+    }
+    if (role === "personnel") {
+      window.location.pathname = "/employee";
+      return;
+    }
+    setVisitorUser(userData);
+  };
+
   return (
     <div className="shell">
       <HeroPanel />
@@ -59,7 +91,7 @@ export default function App() {
             {mode === "login" ? (
               <LoginForm
                 onSwitchMode={setMode}
-                onSuccess={(userData) => setVisitorUser(userData)}
+                onSuccess={handleLoginSuccess}
               />
             ) : (
               <SignupForm

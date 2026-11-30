@@ -387,6 +387,26 @@ public class CellAssignmentsController : ControllerBase
                         message = "Cell has reached its maximum capacity."
                     }));
 
+            var occupantGenders = await _context.prisoners
+                .AsNoTracking()
+                .Where(p => occupantIDs.Contains(p.PrisonerID))
+                .Select(p => p.Gender)
+                .ToListAsync();
+
+            if (CellEligibilityAndFallbackService.HasGenderConflict(
+                    prisoner.Gender,
+                    occupantGenders))
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    "Gender mismatch with current occupants of the cell.",
+                    Conflict(new
+                    {
+                        message = "Cannot assign: male and female prisoners cannot share a cell."
+                    }));
+
             var hasRestriction =
                 await _context.separationrestrictions.AnyAsync(r =>
                     r.IsActive == true &&
@@ -651,6 +671,26 @@ public class CellAssignmentsController : ControllerBase
                     Conflict(new
                     {
                         message = "Target cell has reached its maximum capacity."
+                    }));
+
+            var targetOccupantGenders = await _context.prisoners
+                .AsNoTracking()
+                .Where(p => targetOccupantIDs.Contains(p.PrisonerID))
+                .Select(p => p.Gender)
+                .ToListAsync();
+
+            if (CellEligibilityAndFallbackService.HasGenderConflict(
+                    prisoner.Gender,
+                    targetOccupantGenders))
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    "Gender mismatch with current occupants of the target cell.",
+                    Conflict(new
+                    {
+                        message = "Cannot transfer: male and female prisoners cannot share a cell."
                     }));
 
             var hasRestrictionConflict = await _context.separationrestrictions

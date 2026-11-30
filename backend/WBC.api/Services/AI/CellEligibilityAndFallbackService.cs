@@ -29,6 +29,23 @@ public sealed class CellEligibilityAndFallbackService
         return "Medium";
     }
 
+    // Gender housing rule: a cell must never hold prisoners of different genders.
+    // Normalizes common spellings so "M", "male" and "Male " compare equal.
+    public static string NormalizeGender(string? gender)
+    {
+        var v = (gender ?? string.Empty).Trim().ToLowerInvariant();
+        if (v is "m" or "male") return "male";
+        if (v is "f" or "female") return "female";
+        return v;
+    }
+
+    // True when the prisoner's gender differs from ANY current occupant's gender.
+    public static bool HasGenderConflict(string? prisonerGender, IEnumerable<string?> occupantGenders)
+    {
+        var mine = NormalizeGender(prisonerGender);
+        return occupantGenders.Any(g => NormalizeGender(g) != mine);
+    }
+
     public async Task<(bool Ok, string? Error, bool IsTransfer, AnonymizedPrisonerFact? PrisonerFact, List<CandidateCellFact> Candidates)>
         LoadEligibleAsync(int prisonerId, CancellationToken ct = default)
     {
@@ -64,6 +81,12 @@ public sealed class CellEligibilityAndFallbackService
             .GroupBy(a => a.CellID)
             .ToDictionary(g => g.Key, g => g.Select(x => x.PrisonerID).ToList());
 
+        var allOccupantIds = activeAssignments.Select(a => a.PrisonerID).Distinct().ToList();
+        var genderById = await _db.prisoners
+            .AsNoTracking()
+            .Where(x => allOccupantIds.Contains(x.PrisonerID))
+            .ToDictionaryAsync(x => x.PrisonerID, x => x.Gender, ct);
+
         var pSec = NormalizeSecurity(p.SecurityClassification);
         var restrictedSet = restrictedIds.ToHashSet();
 
@@ -88,6 +111,10 @@ public sealed class CellEligibilityAndFallbackService
                 : new List<int>();
 
             if (c.Capacity <= 0 || occIds.Count >= c.Capacity)
+                continue;
+
+            // Hard rule: never mix genders in one cell
+            if (HasGenderConflict(p.Gender, occIds.Select(id => genderById.GetValueOrDefault(id))))
                 continue;
 
             var cSec = NormalizeSecurity(c.SecurityLevel);

@@ -5,9 +5,9 @@ from etl_database import etl_engine
 
 # Only these predefined source tables are allowed.
 SOURCE_TABLES = {
-    "prisoners": "wbc_db_restored.prisoners",
-    "cells": "wbc_db_restored.cells",
-    "cellassignments": "wbc_db_restored.cellassignments",
+    "prisoners": "wbc_db.prisoners",
+    "cells": "wbc_db.cells",
+    "cellassignments": "wbc_db.cellassignments",
 }
 
 
@@ -88,7 +88,7 @@ def run_incremental_load(connection, source_table, count_query, load_query):
 def load_dim_prisoner(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db_restored.prisoners
+        FROM wbc_db.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
@@ -111,7 +111,7 @@ def load_dim_prisoner(connection):
             SecurityClassification,
             Status,
             AdmissionDate
-        FROM wbc_db_restored.prisoners
+        FROM wbc_db.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -135,7 +135,7 @@ def load_dim_prisoner(connection):
 def load_dim_cell(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db_restored.cells
+        FROM wbc_db.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
@@ -156,7 +156,7 @@ def load_dim_cell(connection):
             SecurityLevel,
             CellType,
             Status
-        FROM wbc_db_restored.cells
+        FROM wbc_db.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -206,12 +206,12 @@ def load_dim_date(connection):
             DAYNAME(event_dates.EventDate)
         FROM (
             SELECT DATE(AssignedAt) AS EventDate
-            FROM wbc_db_restored.cellassignments
+            FROM wbc_db.cellassignments
 
             UNION
 
             SELECT DATE(ReleasedAt) AS EventDate
-            FROM wbc_db_restored.cellassignments
+            FROM wbc_db.cellassignments
             WHERE ReleasedAt IS NOT NULL
         ) AS event_dates
 
@@ -226,7 +226,7 @@ def load_dim_date(connection):
 def load_fact_cell_assignment(connection):
     count_query = text("""
         SELECT COUNT(*)
-        FROM wbc_db_restored.cellassignments
+        FROM wbc_db.cellassignments
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
@@ -264,7 +264,7 @@ def load_fact_cell_assignment(connection):
                 )
                 ELSE NULL
             END
-        FROM wbc_db_restored.cellassignments ca
+        FROM wbc_db.cellassignments ca
 
         INNER JOIN wbc_warehouse_restored.DimPrisoner dp
             ON dp.SourcePrisonerID = ca.PrisonerID

@@ -1,231 +1,1791 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { adminApi } from "./services/adminApi";
 
-import React,{useCallback,useEffect,useState} from 'react';
-import './index.css';
-import './AdminApp.css';
-import { Icon } from './Icons';
-import { apiRequest, getAuthSession } from './api/client';
-import { formatSlotTimeLabel } from './constants/visitationSlots';
-const NAV=[['Dashboard','dashboard'],['Prisoners','users'],['Cells','bed'],['Restrictions','shield'],['Visit Requests','calendar'],['Transfers','transfer'],['Reports','reports'],['Users & Roles','roles'],['Settings','settings']];
-const prisoners=[{id:'P-1001',name:'Mark Dela Cruz',cell:'C-101',status:'Active',restriction:'None'},{id:'P-1002',name:'John Santos',cell:'C-102',status:'Active',restriction:'Separation'},{id:'P-1003',name:'Carlo Reyes',cell:'C-104',status:'Active',restriction:'None'},{id:'P-1004',name:'Eric Villanueva',cell:'C-106',status:'Active',restriction:'Separation'},{id:'P-1005',name:'Ramil Mendoza',cell:'C-108',status:'Active',restriction:'None'}];
-const initialCells=[{id:'C-101',block:'Block A',capacity:2,occupants:['P-1001','P-1011'],status:'Full'},{id:'C-102',block:'Block A',capacity:2,occupants:['P-1002'],status:'Available'},{id:'C-103',block:'Block A',capacity:2,occupants:[],status:'Maintenance'},{id:'C-104',block:'Block B',capacity:2,occupants:['P-1003'],status:'Available'},{id:'C-106',block:'Block B',capacity:2,occupants:['P-1004','P-1010'],status:'Full'},{id:'C-108',block:'Block B',capacity:2,occupants:['P-1005'],status:'Available'}];
-const initialRestrictions=[
-{id:'R-1035',prisonerA:'P-1004',prisonerB:'P-1010',reason:'Separation required',status:'Active'},
-{id:'R-1036',prisonerA:'P-1002',prisonerB:'P-1003',reason:'Security concern',status:'Active'},
-{id:'R-1037',prisonerA:'P-1001',prisonerB:'P-1011',reason:'Separation required',status:'Inactive'}
+const TABS = [
+  { id: "overview", label: "Overview" },
+  { id: "prisoners", label: "Prisoners" },
+  { id: "sentences", label: "Sentences" },
+  { id: "cells", label: "Cells" },
+  { id: "assignments", label: "Cell Assignments" },
+  { id: "restrictions", label: "Separation Restrictions" },
+  { id: "visitors", label: "Visitors" },
+  { id: "appointments", label: "Visit Appointments" },
 ];
-const detectConflicts=(rules,cellList)=>rules.filter(r=>r.status==='Active').flatMap(r=>cellList.filter(c=>c.occupants.includes(r.prisonerA)&&c.occupants.includes(r.prisonerB)).map(c=>({...r,cell:c.id})));
-const visits=[{id:'V-1005',visitor:'Ana Cruz',prisoner:'P-1004',date:'2026-11-15',status:'Pending',relationship:'Family',identityVerified:false,approvedVisitor:false,reviewNote:''},{id:'V-1004',visitor:'Maria Santos',prisoner:'P-1002',date:'2026-11-16',status:'Pending',relationship:'Family',identityVerified:true,approvedVisitor:true,reviewNote:''},{id:'V-1003',visitor:'Lea Mendoza',prisoner:'P-1011',date:'2026-11-13',status:'Approved',relationship:'Family',identityVerified:true,approvedVisitor:true,reviewNote:'Previously reviewed demo record'}];
-function Badge({children}){return <span className={'badge '+String(children).toLowerCase().replace(' ','-')}>{children}</span>}
-function AdminApp(){
- const[restrictions,setRestrictions]=useState(initialRestrictions),[restrictionFilter,setRestrictionFilter]=useState('All'),[restrictionEditor,setRestrictionEditor]=useState(null),[restrictionForm,setRestrictionForm]=useState({prisonerA:'',prisonerB:'',reason:'',status:'Active'}),[restrictionError,setRestrictionError]=useState('');
- const[staffUsers,setStaffUsers]=useState([
- {id:'U-001',name:'Officer Reyes',role:'Administrator',status:'Active'},
- {id:'U-002',name:'Officer Santos',role:'Staff',status:'Active'},
- {id:'U-003',name:'Officer Cruz',role:'Staff',status:'Active'}]);
- const[userEditor,setUserEditor]=useState(null);
- const[userForm,setUserForm]=useState({name:'',role:'Staff',status:'Active'});
- const[userError,setUserError]=useState('');
- const[settings,setSettings]=useState({facility:'W.B.C Facility',visitingStart:'09:00',visitingEnd:'16:00',visitingDays:'Monday–Saturday',notifications:true});
- const[settingsDraft,setSettingsDraft]=useState(null);
- const[settingsError,setSettingsError]=useState('');
- const permissions={
- 'Administrator':['View dashboard','Manage prisoners','Manage cells','Manage restrictions','Review transfers','Review visits','View reports','Manage users','Configure settings'],
- 'Staff':['View dashboard','View prisoners','View cells','Submit transfers','View restrictions','Review visits','View reports'],
- 'Viewer':['View dashboard','View prisoners','View cells','View reports']
- };
- const[auditEvents,setAuditEvents]=useState([]);
- const[reportFilter,setReportFilter]=useState('All');
- const recordEvent=(category,action,details)=>setAuditEvents(prev=>[{id:'EV-'+String(prev.length+1).padStart(4,'0'),category,action,details,at:new Date().toISOString(),actor:'Officer Reyes (demo)'},...prev]);
- const exportReport=()=>{
-   const filtered=auditEvents.filter(x=>reportFilter==='All'||x.category===reportFilter);
-   const columns=['Event ID','Timestamp','Category','Action','Details','Actor'];
-   const escapeCsv=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
-   const csv=[columns,...filtered.map(x=>[x.id,x.at,x.category,x.action,x.details,x.actor])].map(row=>row.map(escapeCsv).join(',')).join('\\r\\n');
-   const blob=new Blob(['\\uFEFF'+csv],{type:'text/csv;charset=utf-8'});
-   const url=URL.createObjectURL(blob);
-   const link=document.createElement('a');link.href=url;link.download='wbc-demo-activity-log.csv';document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
- };
- const[cellRecords,setCellRecords]=useState(initialCells);
- const cells=cellRecords;
- const conflicts=detectConflicts(restrictions,cells);
- const[transfers,setTransfers]=useState([]);
- const[transferPrisoner,setTransferPrisoner]=useState('P-1004');
- const[transferTarget,setTransferTarget]=useState('');
- const[transferReason,setTransferReason]=useState('Separation restriction conflict requires reassessment.');
- const[transferError,setTransferError]=useState('');
- const[reviewTransfer,setReviewTransfer]=useState(null);
- const[transferReviewNote,setTransferReviewNote]=useState('');
- const currentCell=cells.find(c=>c.occupants.includes(transferPrisoner));
- const targetCell=cells.find(c=>c.id===transferTarget);
- const transferChecks=(pid,destination)=> {
-   const origin=cells.find(c=>c.occupants.includes(pid));
-   const dest=cells.find(c=>c.id===destination);
-   if(!origin)return 'Prisoner does not have a current cell in the demo directory.';
-   if(!dest)return 'Choose a destination cell.';
-   if(dest.id===origin.id)return 'Destination must differ from current cell.';
-   if(dest.status==='Maintenance')return 'Destination cell is under maintenance.';
-   if(dest.occupants.length>=dest.capacity)return 'Destination cell is full.';
-   if(restrictions.some(r=>r.status==='Active'&&((r.prisonerA===pid&&dest.occupants.includes(r.prisonerB))||(r.prisonerB===pid&&dest.occupants.includes(r.prisonerA)))))return 'Active separation restriction conflicts with a destination occupant.';
-   return '';
- };
- const submitTransfer=(e)=>{e.preventDefault();const issue=transferChecks(transferPrisoner,transferTarget);
-   if(issue){setTransferError(issue);return}
-   if(!transferReason.trim()){setTransferError('Enter a reason for the transfer.');return}
-   if(transfers.some(t=>t.prisoner===transferPrisoner&&t.status==='Pending')){setTransferError('This prisoner already has a pending transfer.');return}
-   recordEvent('Transfers','Request submitted',`${transferPrisoner}: ${currentCell.id} → ${transferTarget}`);
-   setTransfers(prev=>[...prev,{id:'T-'+String(2001+prev.length),prisoner:transferPrisoner,from:currentCell.id,to:transferTarget,reason:transferReason.trim(),status:'Pending',reviewNote:''}]);
-   setTransferError('');setTransferTarget('');setNotice('Demo transfer request submitted for review. No cell assignment changed.');
- };
- const decideTransfer=(decision)=>{
-   const t=transfers.find(x=>x.id===reviewTransfer);
-   if(!t)return;
-   if(!transferReviewNote.trim()){setTransferError('A review note is required.');return}
-   if(decision==='Approved'){
-     const issue=transferChecks(t.prisoner,t.to);
-     if(issue||cells.find(c=>c.occupants.includes(t.prisoner))?.id!==t.from){setTransferError(issue||'The prisoner current cell changed. Review the request again.');return}
-     setCellRecords(prev=>prev.map(c=>{
-       const occupants=c.id===t.from?c.occupants.filter(p=>p!==t.prisoner):c.id===t.to?[...c.occupants,t.prisoner]:c.occupants;
-       return {...c,occupants,status:c.status==='Maintenance'?'Maintenance':occupants.length>=c.capacity?'Full':'Available'};
-     }));
-   }
-   setTransfers(prev=>prev.map(x=>x.id===t.id?{...x,status:decision,reviewNote:transferReviewNote.trim()}:x));
-   recordEvent('Transfers',`Request ${decision.toLowerCase()}`,`${t.id}: ${t.prisoner}, ${t.from} → ${t.to}; note: ${transferReviewNote.trim()}`);
-   setReviewTransfer(null);setTransferReviewNote('');setTransferError('');
-   setNotice('Demo transfer '+decision.toLowerCase()+'.'+(decision==='Approved'?' Cell directory updated.':''));
- };
 
- const[cellFilter,setCellFilter]=useState('All'),[cellBlock,setCellBlock]=useState('All'),[cellDetail,setCellDetail]=useState(null); const[prisonerFilter,setPrisonerFilter]=useState('All'),[prisonerDetail,setPrisonerDetail]=useState(null); const[page,setPage]=useState('Dashboard'),[search,setSearch]=useState(''),[requests,setRequests]=useState(visits),[selected,setSelected]=useState(null),[visitFilter,setVisitFilter]=useState('All'),[visitReviewNote,setVisitReviewNote]=useState(''),[visitError,setVisitError]=useState(''),[newVisitOpen,setNewVisitOpen]=useState(false),[visitForm,setVisitForm]=useState({visitor:'',prisoner:'P-1001',date:'',relationship:'Family',identityVerified:false,approvedVisitor:false}),[notice,setNotice]=useState(''),[period,setPeriod]=useState('Last 7 Days');
- const loadRealVisits=useCallback(async()=>{
-   const session=getAuthSession();
-   if(!session?.token)return;
-   try{
-     const [aRes,vRes,pRes]=await Promise.all([
-       apiRequest('/VisitAppointments'),
-       apiRequest('/Visitors').catch(()=>({data:[]})),
-       apiRequest('/Prisoners').catch(()=>({data:[]}))
-     ]);
-     const aRows=Array.isArray(aRes.data)?aRes.data:[];
-     const vMap=new Map((Array.isArray(vRes.data)?vRes.data:[]).map(v=>[Number(v.visitorID??v.VisitorID),v]));
-     const pMap=new Map((Array.isArray(pRes.data)?pRes.data:[]).map(p=>[Number(p.prisonerID??p.PrisonerID),p]));
-     setRequests(aRows.map(a=>{
-       const aid=Number(a.appointmentID??a.AppointmentID);
-       const vid=Number(a.visitorID??a.VisitorID);
-       const pid=Number(a.prisonerID??a.PrisonerID);
-       const v=vMap.get(vid);
-       const p=pMap.get(pid);
-       const isVer=String(v?.verificationStatus??v?.VerificationStatus??'').toLowerCase()==='verified';
-       return{
-         id:'#'+aid,
-         _backendId:aid,
-         _isReal:true,
-         visitor:v?`${v.firstName??v.FirstName} ${v.lastName??v.LastName}`.trim():`Visitor #${vid}`,
-         prisoner:p?`P-${pid} · ${p.firstName??p.FirstName} ${p.lastName??p.LastName}`.trim():`P-${pid}`,
-         date:String(a.appointmentDate??a.AppointmentDate??'').slice(0,10),
-         time:formatSlotTimeLabel(a.startTime??a.StartTime,a.endTime??a.EndTime),
-         status:a.status??a.Status??'Pending',
-         relationship:v?.relationshipToPrisoner??v?.RelationshipToPrisoner??'Visitor',
-         identityVerified:isVer,
-         approvedVisitor:isVer,
-         reviewNote:a.purpose??a.Purpose??''
-       };
-     }));
-   }catch{
-     // Keep fallback if unauthenticated
-   }
- },[]);
- useEffect(()=>{loadRealVisits();},[loadRealVisits]);
- const go=(x)=>{setPage(x);setSearch('');setNotice('');if(x==='Visit Requests'||x==='Dashboard')loadRealVisits();};
- const decide=async(status)=>{
-   if(!selected||selected.status!=='Pending')return;
-   if(selected._isReal){
-     if(status==='Rejected'&&!visitReviewNote.trim()){setVisitError('A decision reason is required.');return}
-     try{
-       await apiRequest(`/VisitAppointments/${selected._backendId}/decision?approve=${status==='Approved'}`,{method:'PUT'});
-       recordEvent('Visits',`Request ${status.toLowerCase()}`,`${selected.id}: ${selected.visitor}${visitReviewNote.trim()?`; note: ${visitReviewNote.trim()}`:''}`);
-       await loadRealVisits();
-       setSelected(null);setVisitReviewNote('');setVisitError('');setNotice('Visit request '+status.toLowerCase()+'.');
-     }catch(err){
-       setVisitError(err?.message||'Failed to update appointment decision.');
-     }
-     return;
-   }
-   if(!visitReviewNote.trim()){setVisitError('A decision reason is required.');return}
-   if(status==='Approved'&&(!selected.identityVerified||!selected.approvedVisitor)){setVisitError('Approval blocked: identity and approved-visitor checks must both be confirmed.');return}
-   if(status==='Approved'&&selected.date<new Date().toLocaleDateString('en-CA')){setVisitError('Approval blocked: requested date is in the past.');return}
-   recordEvent('Visits',`Request ${status.toLowerCase()}`,`${selected.id}: ${selected.visitor}; note: ${visitReviewNote.trim()}`);
-   setRequests(a=>a.map(x=>x.id===selected.id?{...x,status,reviewNote:visitReviewNote.trim()}:x));setSelected(null);setVisitReviewNote('');setVisitError('');setNotice('Demo visit request '+status.toLowerCase()+'.');
- };
- const createVisit=(e)=>{e.preventDefault();if(!visitForm.visitor.trim()||!visitForm.date){setVisitError('Visitor name and date are required.');return}
-   if(visitForm.date<new Date().toLocaleDateString('en-CA')){setVisitError('Choose a current or future date.');return}
-   if(!/^P-\\d+$/.test(visitForm.prisoner)){setVisitError('Choose a valid prisoner reference.');return}
-   recordEvent('Visits','Request submitted',`${visitForm.visitor.trim()} for ${visitForm.prisoner} on ${visitForm.date}`);
-   setRequests(prev=>[{...visitForm,visitor:visitForm.visitor.trim(),id:'V-'+String(Math.max(1005,...prev.map(v=>Number(v.id.slice(2))||0))+1),status:'Pending',reviewNote:''},...prev]);
-   setNewVisitOpen(false);setVisitError('');setNotice('Demo visit request added for staff review.');
- };
+const PAGE_SIZE = 25;
 
- const table=(headers,rows)=> <div className="table-scroll"><table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{rows}</tbody></table></div>;
- return <div className="shell"><aside className="rail" aria-label="Admin navigation"><div><div className="sidebar-brand"><Icon name="landmark" size={30}/><div><strong>W.B.C</strong><span>Prison Management</span></div></div><div className="sidebar-section">WORKSPACE</div><nav className="nav-items">{NAV.map(([name,ico])=><button key={name} title={name} aria-current={page===name?'page':undefined} className={'nav-btn '+(page===name?'active':'')} onClick={()=>go(name)}><Icon name={ico} size={19}/><span>{name}</span>{name==='Visit Requests'&&requests.some(r=>r.status==='Pending')&&<span className="nav-count">{requests.filter(r=>r.status==='Pending').length}</span>}</button>)}</nav></div><div className="sidebar-footer"><div className="avatar">OR</div><div><strong>Officer Reyes</strong><span>Administrator · Demo</span></div></div></aside><div className="workspace"><header className="topbar"><div className="header-copy"><h1>{page}</h1><p>{page==='Dashboard'?'Good day, Officer Reyes. Here is your facility overview.':'Prison Management System · Staff workspace'}</p></div><div className="top-actions"><label className="search"><Icon name="search" size={18}/><input aria-label="Search records" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search records..." /></label><button className="round" title="Notifications" aria-label="Notifications" onClick={()=>setNotice('Check pending visit requests and cell conflicts.')}><Icon name="bell" size={20}/></button><div className="top-avatar" title="Officer Reyes">OR</div></div></header><main className="main">{notice&&<div className="notice" role="status">{notice}<button aria-label="Dismiss message" onClick={()=>setNotice('')}>×</button></div>}
- {page==='Dashboard'&&<div className="dashboard"><div className="stats">{[['users','Prisoners','248','Prisoners'],['bed','Cells','276','Cells'],['shield','Restrictions','37','Restrictions'],['calendar','Pending Visits',String(requests.filter(x=>x.status==='Pending').length),'Visit Requests']].map(([ico,label,value,to])=><button className="stat card" key={label} onClick={()=>go(to)}><div className="stat-icon"><Icon name={ico} size={24}/></div><div><span>{label}</span><strong>{value}</strong></div><span className="stat-arrow">›</span></button>)}</div><div className="dashboard-panels"><section className="card dashboard-card occupancy-panel"><div className="panel-heading"><h2>Cell Occupancy</h2><button className="subtle-link" onClick={()=>go('Cells')}>View cells →</button></div><div className="occupancy-content"><div className="donut" role="img" aria-label="87 percent of cells occupied"><div><strong>87%</strong><span>Occupied</span></div></div><div className="occupancy-legend"><div><span className="legend-dot occupied-dot"/>Occupied <strong>240</strong></div><div><span className="legend-dot available-dot"/>Available <strong>36</strong></div><div className="legend-total">Total cells <strong>276</strong></div></div></div></section><section className="card dashboard-card attention-panel"><div className="panel-heading"><h2>Needs Attention</h2><span className="attention-label">Review required</span></div><button className="attention-row" onClick={()=>go('Transfers')}><span className="attention-icon warning-icon"><Icon name="transfer" size={22}/></span><span><strong>Cell Reassignment</strong><small>Review separation restriction conflicts</small></span><b>›</b></button><button className="attention-row" onClick={()=>go('Visit Requests')}><span className="attention-icon"><Icon name="calendar" size={22}/></span><span><strong>Visit Requests</strong><small>{requests.filter(x=>x.status==='Pending').length} pending for review</small></span><b>›</b></button></section></div><section className="card dashboard-card actions-panel"><div className="panel-heading"><div><h2>Quick Actions</h2><p>Choose a task to get started.</p></div></div><div className="action-list">{[['person','Prisoner Records','Prisoners'],['bed','View Cells','Cells'],['shield','Manage Restrictions','Restrictions'],['calendar','Review Visits','Visit Requests']].map(([ico,label,to])=><button key={label} onClick={()=>go(to)}><Icon name={ico} size={22}/><span>{label}</span><span className="action-chevron">›</span></button>)}</div></section><p className="demo-disclaimer">Prototype dashboard · All figures and records are sample data. No live prison database is connected.</p></div>}
- {page==='Prisoners'&&<section className="card content-card prisoners-page">
- <div className="page-title"><div><h2>Prisoner Management</h2><p>Find a prisoner, review their cell assignment, and check restrictions.</p></div><button className="btn" onClick={()=>setNotice('Demo only: adding prisoner records requires authorized backend access.')}>+ Add Prisoner</button></div>
- <div className="prisoner-overview"><div><span>Records shown</span><strong>{prisoners.length}</strong></div><div><span>With restrictions</span><strong>{prisoners.filter(x=>x.restriction!=='None').length}</strong></div><div><span>Active</span><strong>{prisoners.filter(x=>x.status==='Active').length}</strong></div></div>
- <div className="prisoner-tools"><div><strong>Prisoner Directory</strong><p>Select a record to view details.</p></div><div className="filter-controls"><label htmlFor="prisoner-status">Status</label><select id="prisoner-status" value={prisonerFilter} onChange={e=>setPrisonerFilter(e.target.value)}><option>All</option><option>Active</option><option>With Restriction</option></select></div></div>
- {table(['Prisoner ID','Full Name','Assigned Cell','Restriction','Status','Action'],prisoners.filter(x=>Object.values(x).join(' ').toLowerCase().includes(search.toLowerCase())).filter(x=>prisonerFilter==='All'||(prisonerFilter==='Active'&&x.status==='Active')||(prisonerFilter==='With Restriction'&&x.restriction!=='None')).map(x=><tr key={x.id}><td className="id">{x.id}</td><td><strong>{x.name}</strong></td><td>{cells.find(c=>c.occupants.includes(x.id))?.id||x.cell}</td><td>{x.restriction==='None'?<span className="muted">None</span>:<span className="restriction-tag">Requires review</span>}</td><td><Badge>{x.status}</Badge></td><td><button className="table-action" onClick={()=>setPrisonerDetail(x)}>View Details</button></td></tr>))}
- <p className="prisoner-footnote">Demo records only. Prisoner details are visible to authorized staff in the production system.</p>
- </section>}
- {page==='Visit Requests'&&<section className="card content-card visit-page"><div className="page-title"><div><h2>Visit Request Management</h2><p>Review applications, visitor verification, and visit history.</p></div><button className="btn" onClick={()=>{setNewVisitOpen(true);setVisitError('')}}>+ New Visit Request</button></div>
- <div className="prisoner-overview"><div><span>Pending</span><strong>{requests.filter(x=>x.status==='Pending').length}</strong></div><div><span>Approved</span><strong>{requests.filter(x=>x.status==='Approved').length}</strong></div><div><span>Rejected</span><strong>{requests.filter(x=>x.status==='Rejected').length}</strong></div></div>
- <div className="prisoner-tools"><div><strong>Visitor Requests</strong><p>Search by visitor, prisoner, date, or request reference.</p></div><div className="filter-controls"><label htmlFor="visit-status">Status</label><select id="visit-status" value={visitFilter} onChange={e=>setVisitFilter(e.target.value)}>{['All','Pending','Approved','CheckedIn','Completed','Rejected','Cancelled'].map(x=><option key={x}>{x}</option>)}</select></div></div>
- {table(['Request ID','Visitor','Prisoner','Date','Verification','Status','Action'],requests.filter(x=>(visitFilter==='All'||x.status===visitFilter)&&Object.values(x).join(' ').toLowerCase().includes(search.toLowerCase())).map(x=><tr key={x.id}><td className="id">{x.id}</td><td>{x.visitor}<div className="muted">{x.relationship}</div></td><td>{x.prisoner}</td><td>{x.date}{x.time?<div className="muted">{x.time}</div>:null}</td><td>{x.identityVerified&&x.approvedVisitor?'Both confirmed':'Needs verification'}</td><td><Badge>{x.status}</Badge></td><td><button className="table-action" onClick={()=>{setSelected(x);setVisitReviewNote('');setVisitError('')}}>Review</button></td></tr>))}
- <p className="prisoner-footnote">Prototype only: verification checkboxes are manually entered demo claims, not verified identity or authorization. Backend integration and audit logs are required before operational use.</p></section>}
- {page==='Cells'&&<section className="card content-card cells-page"><div className="page-title"><div><h2>Cell Management</h2><p>Find cells, review available space, and check current assignments.</p></div><button className="btn" onClick={()=>setNotice('Demo only: cell creation requires authorized backend access.')}>+ Add Cell</button></div><div className="prisoner-overview"><div><span>Cells in sample directory</span><strong>{cells.length}</strong></div><div><span>Available for review</span><strong>{cells.filter(c=>c.status==='Available').length}</strong></div><div><span>Unavailable / Full</span><strong>{cells.filter(c=>c.status!=='Available').length}</strong></div></div><div className="prisoner-tools"><div><strong>Cell Directory</strong><p>Select a cell to view occupants and assignment information.</p></div><div className="cell-filters"><label>Block <select value={cellBlock} onChange={e=>setCellBlock(e.target.value)}><option>All</option><option>Block A</option><option>Block B</option></select></label><label>Status <select value={cellFilter} onChange={e=>setCellFilter(e.target.value)}><option>All</option><option>Available</option><option>Full</option><option>Maintenance</option></select></label></div></div>{table(['Cell ID','Block','Occupancy','Free Spaces','Status','Action'],cells.filter(c=>(cellBlock==='All'||c.block===cellBlock)&&(cellFilter==='All'||c.status===cellFilter)&&Object.values(c).join(' ').toLowerCase().includes(search.toLowerCase())).map(c=><tr key={c.id}><td className="id">{c.id}</td><td>{c.block}</td><td>{c.occupants.length} / {c.capacity}</td><td>{c.status==='Maintenance'?'—':c.capacity-c.occupants.length}</td><td><span className={'cell-status '+c.status.toLowerCase()}>{c.status}</span></td><td><button className="table-action" onClick={()=>setCellDetail(c)}>View Details</button></td></tr>))}<div className="cell-info"><Icon name="shield" size={20}/><p><strong>Assignment safety:</strong> Available space does not guarantee eligibility. Separation restrictions, classification, and authorization must be checked before any reassignment.</p></div><p className="prisoner-footnote">Prototype directory: 6 illustrative cell records. Dashboard facility totals are separate sample figures, not calculated from this directory.</p></section>}
- {page==='Restrictions'&&<section className="card content-card restrictions-page">
- <div className="page-title"><div><h2>Separation Restrictions</h2><p>Manage separation rules and identify prisoners assigned to the same cell.</p></div><button className="btn" onClick={()=>{setRestrictionEditor('new');setRestrictionError('');setRestrictionForm({prisonerA:'',prisonerB:'',reason:'',status:'Active'})}}>+ Add Restriction</button></div>
- <div className="prisoner-overview"><div><span>Active Restrictions</span><strong>{restrictions.filter(r=>r.status==='Active').length}</strong></div><div><span>Detected Cell Conflicts</span><strong>{conflicts.length}</strong></div><div><span>Rules in Demo</span><strong>{restrictions.length}</strong></div></div>
- {conflicts.length>0?<div className="conflict-alert" role="alert"><strong>⚠ {conflicts.length} cell conflict{conflicts.length!==1?'s':''} require review</strong><p>Active separation restrictions involve prisoners sharing a cell. Do not approve reassignment without authorized verification.</p>{conflicts.map(c=><div className="conflict-line" key={c.id}><span><b>{c.cell}</b> — {c.prisonerA} and {c.prisonerB} · {c.id}</span><button className="table-action" onClick={()=>go('Transfers')}>Review Reassignment</button></div>)}</div>:<div className="clear-alert">No active same-cell separation conflicts detected in the current demo data.</div>}
- <div className="prisoner-tools"><div><strong>Restriction Directory</strong><p>Review and update separation rules.</p></div><div className="filter-controls"><label htmlFor="restriction-status">Status</label><select id="restriction-status" value={restrictionFilter} onChange={e=>setRestrictionFilter(e.target.value)}><option>All</option><option>Active</option><option>Inactive</option></select></div></div>
- {table(['Rule ID','Prisoner A','Prisoner B','Reason','Status','Cell Conflict','Action'],restrictions.filter(r=>(restrictionFilter==='All'||r.status===restrictionFilter)&&Object.values(r).join(' ').toLowerCase().includes(search.toLowerCase())).map(r=><tr key={r.id}><td className="id">{r.id}</td><td>{r.prisonerA}</td><td>{r.prisonerB}</td><td>{r.reason}</td><td><Badge>{r.status}</Badge></td><td>{conflicts.some(c=>c.id===r.id)?<span className="restriction-tag">Review required</span>:<span className="muted">None detected</span>}</td><td><button className="table-action" onClick={()=>{setRestrictionEditor(r.id);setRestrictionError('');setRestrictionForm({...r})}}>Edit</button></td></tr>))}
- <p className="prisoner-footnote">Demo only. Rule changes are stored in memory and reset on page reload. Production enforcement requires server-side authorization, audit logging, and compatibility checks.</p>
- </section>}
- {page==='Transfers'&&<section className="card content-card transfer-page">
- <div className="page-title"><div><h2>Cell Transfers & Reassignment</h2><p>Submit requests, check destination compatibility, and review decisions.</p></div><Badge>{transfers.filter(t=>t.status==='Pending').length} Pending</Badge></div>
- <div className="prisoner-overview"><div><span>Pending requests</span><strong>{transfers.filter(t=>t.status==='Pending').length}</strong></div><div><span>Approved transfers</span><strong>{transfers.filter(t=>t.status==='Approved').length}</strong></div><div><span>Current cell conflicts</span><strong>{conflicts.length}</strong></div></div>
- <h3>New Transfer Request</h3>
- <form className="transfer-form" onSubmit={submitTransfer}>
- <div className="restriction-fields"><label>Prisoner<select value={transferPrisoner} onChange={e=>{setTransferPrisoner(e.target.value);setTransferError('')}}>{[...new Set(cells.flatMap(c=>c.occupants))].map(id=><option key={id} value={id}>{id} — {prisoners.find(p=>p.id===id)?.name||'Demo record'}</option>)}</select></label>
- <label>Current Cell<input readOnly value={currentCell?.id||'Not assigned'}/></label>
- <label>Destination Cell<select value={transferTarget} onChange={e=>{setTransferTarget(e.target.value);setTransferError('')}}><option value="">Select destination</option>{cells.filter(c=>c.id!==currentCell?.id).map(c=><option key={c.id} value={c.id}>{c.id} — {c.occupants.length}/{c.capacity} occupied{c.status==='Maintenance'?' (Maintenance)':''}</option>)}</select></label>
- <label>Compatibility Check<div className={'transfer-check '+(transferTarget&&transferChecks(transferPrisoner,transferTarget)?'blocked':'')}>{!transferTarget?'Select a destination':transferChecks(transferPrisoner,transferTarget)||'Basic capacity and separation checks passed — supervisor verification still required'}</div></label></div>
- <label className="transfer-reason">Reason for Transfer<textarea value={transferReason} onChange={e=>setTransferReason(e.target.value)} rows={3}/></label>
- {transferError&&!reviewTransfer&&<div className="warning" role="alert">{transferError}</div>}
- <div className="cell-info"><Icon name="shield" size={20}/><p>Checks cover only demo capacity, maintenance, and recorded separation pairs. They do not establish full eligibility or authorization.</p></div>
- <button className="btn" type="submit">Submit for Review</button></form>
- <div className="prisoner-tools"><div><strong>Transfer Requests & History</strong><p>Decisions are recorded in local memory until page reload.</p></div></div>
- {table(['Request','Prisoner','From','To','Status','Review Note','Action'],transfers.filter(t=>Object.values(t).join(' ').toLowerCase().includes(search.toLowerCase())).map(t=><tr key={t.id}><td className="id">{t.id}</td><td>{t.prisoner}</td><td>{t.from}</td><td>{t.to}</td><td><Badge>{t.status}</Badge></td><td>{t.reviewNote||'—'}</td><td>{t.status==='Pending'?<button className="table-action" onClick={()=>{setReviewTransfer(t.id);setTransferReviewNote('');setTransferError('')}}>Review</button>:<span className="muted">Reviewed</span>}</td></tr>))}
- {transfers.length===0&&<p className="prisoner-footnote">No transfer requests submitted yet.</p>}
- <p className="prisoner-footnote">Prototype only. The same demo user can submit and review requests; production requires separate authorized roles, persistent audit records, and server-side validation.</p>
- </section>}
- {page==='Reports'&&<section className="card content-card reports-page">
- <div className="page-title"><div><h2>Reports & Activity Logs</h2><p>Review operational activity recorded during this demo session.</p></div><button className="btn" onClick={exportReport}>Export Filtered CSV</button></div>
- <div className="prisoner-overview"><div><span>Recorded Actions</span><strong>{auditEvents.length}</strong></div><div><span>Pending Visits</span><strong>{requests.filter(x=>x.status==='Pending').length}</strong></div><div><span>Pending Transfers</span><strong>{transfers.filter(x=>x.status==='Pending').length}</strong></div><div><span>Cell Conflicts</span><strong>{conflicts.length}</strong></div></div>
- <div className="reports-summary"><h3>Current Demo Directory</h3><div className="mini-grid"><div className="mini-card"><span>Prisoner Records</span><strong>{prisoners.length}</strong></div><div className="mini-card"><span>Cell Records</span><strong>{cells.length}</strong></div><div className="mini-card"><span>Active Separation Rules</span><strong>{restrictions.filter(r=>r.status==='Active').length}</strong></div><div className="mini-card"><span>Completed Visits</span><strong>{requests.filter(r=>r.status==='Completed').length}</strong></div></div></div>
- <div className="prisoner-tools"><div><strong>Session Activity Log</strong><p>Records actions taken through the Restrictions, Transfers, and Visits screens.</p></div><div className="filter-controls"><label htmlFor="report-filter">Module</label><select id="report-filter" value={reportFilter} onChange={e=>setReportFilter(e.target.value)}>{['All','Restrictions','Transfers','Visits','Users','Settings'].map(x=><option key={x}>{x}</option>)}</select></div></div>
- {table(['Timestamp','Module','Action','Details','Demo Actor'],auditEvents.filter(x=>(reportFilter==='All'||x.category===reportFilter)&&Object.values(x).join(' ').toLowerCase().includes(search.toLowerCase())).map(x=><tr key={x.id}><td>{new Date(x.at).toLocaleString()}</td><td>{x.category}</td><td><strong>{x.action}</strong></td><td>{x.details}</td><td>{x.actor}</td></tr>))}
- {auditEvents.length===0&&<p className="prisoner-footnote">No activity recorded yet. Create a restriction, transfer request, or visit request to generate an entry.</p>}
- <div className="cell-info"><Icon name="shield" size={20}/><p><strong>Demo reporting only:</strong> Logs exist in browser memory, can be lost on reload, and are not tamper-resistant. CSV exports contain only sample data. Production audit records require authenticated identities, server timestamps, secure storage, and access controls.</p></div>
- </section>}
- {page==='Users & Roles'&&<section className="card content-card"><div className="page-title"><div><h2>Users & Roles</h2><p>Maintain sample staff accounts and review intended access levels.</p></div><button className="btn" onClick={()=>{setUserEditor('new');setUserForm({name:'',role:'Staff',status:'Active'});setUserError('')}}>+ Add Demo User</button></div>
- <div className="prisoner-overview"><div><span>Staff Accounts</span><strong>{staffUsers.length}</strong></div><div><span>Active Accounts</span><strong>{staffUsers.filter(x=>x.status==='Active').length}</strong></div><div><span>Administrators</span><strong>{staffUsers.filter(x=>x.role==='Administrator').length}</strong></div></div>
- <div className="prisoner-tools"><div><strong>Staff Directory</strong><p>Manage sample records for the eventual authentication system.</p></div></div>
- {table(['User ID','Name','Role','Status','Action'],staffUsers.filter(x=>Object.values(x).join(' ').toLowerCase().includes(search.toLowerCase())).map(x=><tr key={x.id}><td className="id">{x.id}</td><td>{x.name}</td><td>{x.role}</td><td><Badge>{x.status}</Badge></td><td><button className="table-action" onClick={()=>{setUserEditor(x.id);setUserForm({...x});setUserError('')}}>Edit</button></td></tr>))}
- <h3>Role Permission Reference</h3><div className="role-grid">{Object.entries(permissions).map(([role,items])=><div className="role-card" key={role}><strong>{role}</strong><ul>{items.map(x=><li key={x}>{x}</li>)}</ul></div>)}</div>
- <div className="cell-info"><Icon name="shield" size={20}/><p><strong>Prototype warning:</strong> These are proposed roles, not enforced permissions. This app has no login, identity provider, or backend RBAC. Do not use this screen to manage real personnel.</p></div></section>}
- {page==='Settings'&&<section className="card content-card"><div className="page-title"><div><h2>System Settings</h2><p>Configure demonstration facility and visitation preferences.</p></div><button className="btn" onClick={()=>{setSettingsDraft({...settings});setSettingsError('')}}>Edit Settings</button></div>
- <div className="mini-grid"><div className="mini-card"><span>Facility</span><strong>{settings.facility}</strong></div><div className="mini-card"><span>Visiting Hours</span><strong>{settings.visitingStart} – {settings.visitingEnd}</strong></div><div className="mini-card"><span>Visiting Days</span><strong>{settings.visitingDays}</strong></div><div className="mini-card"><span>Notifications Preference</span><strong>{settings.notifications?'Enabled':'Disabled'}</strong></div></div>
- <h3>Appearance</h3><div className="mini-grid"><div className="mini-card"><span>Theme</span><strong>Porcelain</strong></div><div className="mini-card"><span>Accent</span><strong>Ultramarine</strong></div><div className="mini-card"><span>Access Mode</span><strong>Admin Demo</strong></div></div>
- <p className="prisoner-footnote">Settings are only UI preferences in browser memory. They do not enforce visitation schedules, security policy, or account privileges.</p></section>}
- </main></div>{userEditor&&<div className="modal-backdrop" onClick={()=>setUserEditor(null)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="Edit staff user" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setUserEditor(null)}>×</button><h2>{userEditor==='new'?'Add Demo User':'Edit Demo User'}</h2><form onSubmit={e=>{e.preventDefault();if(!userForm.name.trim()){setUserError('Enter a staff name.');return}if(userEditor!=='new'&&staffUsers.find(x=>x.id===userEditor)?.role==='Administrator'&&userForm.role!=='Administrator'&&staffUsers.filter(x=>x.role==='Administrator'&&x.status==='Active').length===1){setUserError('Keep at least one active administrator in the demo.');return}if(userEditor!=='new'&&staffUsers.find(x=>x.id===userEditor)?.role==='Administrator'&&userForm.status!=='Active'&&staffUsers.filter(x=>x.role==='Administrator'&&x.status==='Active').length===1){setUserError('Keep at least one active administrator in the demo.');return}const id=userEditor==='new'?'U-'+String(Math.max(3,...staffUsers.map(x=>Number(x.id.slice(2))||0))+1).padStart(3,'0'):userEditor;const item={id,name:userForm.name.trim(),role:userForm.role,status:userForm.status};setStaffUsers(prev=>userEditor==='new'?[...prev,item]:prev.map(x=>x.id===id?item:x));recordEvent('Users',userEditor==='new'?'Demo user created':'Demo user updated',`${id}: ${item.name}, ${item.role}, ${item.status}`);setUserEditor(null);setNotice('Demo staff record saved.')}}><div className="restriction-fields"><label>Staff Name<input value={userForm.name} onChange={e=>setUserForm({...userForm,name:e.target.value})}/></label><label>Role<select value={userForm.role} onChange={e=>setUserForm({...userForm,role:e.target.value})}>{Object.keys(permissions).map(x=><option key={x}>{x}</option>)}</select></label><label>Status<select value={userForm.status} onChange={e=>setUserForm({...userForm,status:e.target.value})}><option>Active</option><option>Inactive</option></select></label></div>{userError&&<div className="warning">{userError}</div>}<div className="modal-actions"><button type="button" className="reject neutral-action" onClick={()=>setUserEditor(null)}>Cancel</button><button type="submit" className="btn">Save Demo User</button></div></form></div></div>}
- {settingsDraft&&<div className="modal-backdrop" onClick={()=>setSettingsDraft(null)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="Edit demo settings" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setSettingsDraft(null)}>×</button><h2>Edit Demo Settings</h2><form onSubmit={e=>{e.preventDefault();if(!settingsDraft.facility.trim()||!settingsDraft.visitingDays.trim()||settingsDraft.visitingStart>=settingsDraft.visitingEnd){setSettingsError('Enter a facility name, visiting days, and valid start/end times.');return}setSettings(settingsDraft);recordEvent('Settings','Demo settings updated',settingsDraft.facility);setSettingsDraft(null);setNotice('Demo settings saved for this session.')}}><div className="restriction-fields"><label>Facility Name<input value={settingsDraft.facility} onChange={e=>setSettingsDraft({...settingsDraft,facility:e.target.value})}/></label><label>Visiting Days<input value={settingsDraft.visitingDays} onChange={e=>setSettingsDraft({...settingsDraft,visitingDays:e.target.value})}/></label><label>Start Time<input type="time" value={settingsDraft.visitingStart} onChange={e=>setSettingsDraft({...settingsDraft,visitingStart:e.target.value})}/></label><label>End Time<input type="time" value={settingsDraft.visitingEnd} onChange={e=>setSettingsDraft({...settingsDraft,visitingEnd:e.target.value})}/></label></div><div className="visit-checks"><label><input type="checkbox" checked={settingsDraft.notifications} onChange={e=>setSettingsDraft({...settingsDraft,notifications:e.target.checked})}/> Enable demo notification preference</label></div>{settingsError&&<div className="warning">{settingsError}</div>}<div className="modal-actions"><button type="button" className="reject neutral-action" onClick={()=>setSettingsDraft(null)}>Cancel</button><button className="btn" type="submit">Save Settings</button></div></form></div></div>}{reviewTransfer&&<div className="modal-backdrop" onClick={()=>setReviewTransfer(null)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="Review transfer" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>setReviewTransfer(null)} aria-label="Close">×</button><h2>Review Transfer Request</h2>{(()=>{const t=transfers.find(x=>x.id===reviewTransfer);return t?<div className="review-data">{[['Request ID',t.id],['Prisoner',t.prisoner],['Current Cell',t.from],['Destination',t.to],['Reason',t.reason],['Current Safety Check',transferChecks(t.prisoner,t.to)||'Basic checks passed']].map(([k,v])=><div key={k}><span>{k}</span><strong>{v}</strong></div>)}</div>:null})()}<label className="transfer-reason">Supervisor review note<textarea rows={3} value={transferReviewNote} onChange={e=>setTransferReviewNote(e.target.value)} placeholder="Required reason for approval or rejection"/></label>{transferError&&<div className="warning" role="alert">{transferError}</div>}<div className="modal-actions"><button className="reject" onClick={()=>decideTransfer('Rejected')}>Reject</button><button className="btn" onClick={()=>decideTransfer('Approved')}>Approve Demo Transfer</button></div><p className="prisoner-footnote">Demo only: no role separation or backend approval is enforced.</p></div></div>}{restrictionEditor&&<div className="modal-backdrop" onClick={()=>setRestrictionEditor(null)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="Edit separation restriction" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setRestrictionEditor(null)}>×</button><h2>{restrictionEditor==='new'?'Add Restriction':'Edit Restriction'}</h2><p>Specify the two prisoners who must not share a cell.</p><form onSubmit={e=>{e.preventDefault();const a=restrictionForm.prisonerA.trim().toUpperCase(),b=restrictionForm.prisonerB.trim().toUpperCase();if(!a||!b||a===b||!restrictionForm.reason.trim()){setRestrictionError('Enter two different prisoner IDs and a reason.');return}if(!/^P-\d+$/.test(a)||!/^P-\d+$/.test(b)){setRestrictionError('Use prisoner IDs such as P-1001.');return}if(restrictions.some(r=>r.id!==restrictionEditor&&((r.prisonerA===a&&r.prisonerB===b)||(r.prisonerA===b&&r.prisonerB===a)))){setRestrictionError('A restriction already exists for this prisoner pair.');return}const item={id:restrictionEditor==='new'?'R-'+String(Math.max(1037,...restrictions.map(r=>Number(r.id.slice(2))||0))+1):restrictionEditor,prisonerA:a,prisonerB:b,reason:restrictionForm.reason.trim(),status:restrictionForm.status};recordEvent('Restrictions',restrictionEditor==='new'?'Rule created':'Rule updated',`${item.id}: ${a} / ${b} (${item.status})`);setRestrictions(old=>restrictionEditor==='new'?[...old,item]:old.map(r=>r.id===restrictionEditor?item:r));setRestrictionEditor(null);setNotice('Demo restriction saved. Cell conflicts recalculated.')}}><div className="restriction-fields"><label>Prisoner A ID<input value={restrictionForm.prisonerA} onChange={e=>setRestrictionForm({...restrictionForm,prisonerA:e.target.value})} placeholder="P-1001"/></label><label>Prisoner B ID<input value={restrictionForm.prisonerB} onChange={e=>setRestrictionForm({...restrictionForm,prisonerB:e.target.value})} placeholder="P-1011"/></label><label>Reason<input value={restrictionForm.reason} onChange={e=>setRestrictionForm({...restrictionForm,reason:e.target.value})} placeholder="Separation required"/></label><label>Status<select value={restrictionForm.status} onChange={e=>setRestrictionForm({...restrictionForm,status:e.target.value})}><option>Active</option><option>Inactive</option></select></label></div>{restrictionError&&<div className="warning" role="alert">{restrictionError}</div>}<div className="modal-actions"><button type="button" className="reject neutral-action" onClick={()=>setRestrictionEditor(null)}>Cancel</button><button type="submit" className="btn">Save Restriction</button></div>{restrictionEditor!=='new'&&<button type="button" className="remove-rule" onClick={()=>{recordEvent('Restrictions','Rule removed',restrictionEditor);setRestrictions(old=>old.filter(r=>r.id!==restrictionEditor));setRestrictionEditor(null);setNotice('Demo restriction removed. Cell conflicts recalculated.')}}>Remove demo restriction</button>}</form><p className="prisoner-footnote">Demo changes are not saved to a database.</p></div></div>}{cellDetail&&<div className="modal-backdrop" onClick={()=>setCellDetail(null)}><div className="modal prisoner-modal" role="dialog" aria-modal="true" aria-label="Cell details" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close cell details" onClick={()=>setCellDetail(null)}>×</button><h2>Cell {cellDetail.id}</h2><p>Review current assignments and availability.</p><div className="review-data">{[['Cell ID',cellDetail.id],['Block',cellDetail.block],['Capacity',String(cellDetail.capacity)],['Occupied',String(cellDetail.occupants.length)],['Status',cellDetail.status]].map(x=><div key={x[0]}><span>{x[0]}</span><strong>{x[1]}</strong></div>)}</div><h3 className="cell-detail-heading">Assigned Prisoners</h3>{cellDetail.occupants.length?<div className="cell-occupants">{cellDetail.occupants.map(id=><div key={id}><strong>{id}</strong><span>{prisoners.find(p=>p.id===id)?.name||'Record not in demo directory'}</span></div>)}</div>:<p className="muted">No prisoners assigned in the sample directory.</p>}<div className="cell-info"><Icon name="shield" size={20}/><p>Cell assignments require backend restriction compatibility checks and staff approval. This demo does not approve transfers.</p></div><div className="modal-actions"><button className="reject neutral-action" onClick={()=>setCellDetail(null)}>Close</button><button className="btn" onClick={()=>{setCellDetail(null);go('Transfers')}}>Review Reassignment →</button></div></div></div>}{prisonerDetail&&<div className="modal-backdrop" onClick={()=>setPrisonerDetail(null)}><div className="modal prisoner-modal" role="dialog" aria-modal="true" aria-label="Prisoner details" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close prisoner details" onClick={()=>setPrisonerDetail(null)}>×</button><div className="profile-header"><div className="profile-avatar"><Icon name="person" size={30}/></div><div><h2>{prisonerDetail.name}</h2><p>Prisoner reference {prisonerDetail.id}</p></div></div><div className="review-data">{[['Prisoner ID',prisonerDetail.id],['Full Name',prisonerDetail.name],['Current Cell',cells.find(c=>c.occupants.includes(prisonerDetail.id))?.id||prisonerDetail.cell],['Status',prisonerDetail.status],['Separation Restriction',prisonerDetail.restriction]].map(x=><div key={x[0]}><span>{x[0]}</span><strong>{x[1]}</strong></div>)}</div>{prisonerDetail.restriction!=='None'&&<div className="warning">This record has a separation restriction. Verify compatibility before changing cell assignments.</div>}<div className="modal-actions"><button className="reject neutral-action" onClick={()=>setPrisonerDetail(null)}>Close</button><button className="btn" onClick={()=>{setPrisonerDetail(null);go('Transfers')}}>Cell Reassignment →</button></div><p className="prisoner-footnote">Sample data only. No live record was accessed or changed.</p></div></div>} {newVisitOpen&&<div className="modal-backdrop" onClick={()=>setNewVisitOpen(false)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="New visit request" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setNewVisitOpen(false)}>×</button><h2>New Visit Request</h2><p>Register a sample visitor application for review.</p><form onSubmit={createVisit}><div className="restriction-fields"><label>Visitor Full Name<input value={visitForm.visitor} onChange={e=>setVisitForm({...visitForm,visitor:e.target.value})} placeholder="Full name"/></label><label>Prisoner Reference<select value={visitForm.prisoner} onChange={e=>setVisitForm({...visitForm,prisoner:e.target.value})}>{[...new Set(cells.flatMap(c=>c.occupants))].map(id=><option key={id} value={id}>{id}</option>)}</select></label><label>Requested Date<input type="date" value={visitForm.date} onChange={e=>setVisitForm({...visitForm,date:e.target.value})}/></label><label>Relationship<select value={visitForm.relationship} onChange={e=>setVisitForm({...visitForm,relationship:e.target.value})}>{['Family','Legal Counsel','Other'].map(x=><option key={x}>{x}</option>)}</select></label></div><div className="visit-checks"><label><input type="checkbox" checked={visitForm.identityVerified} onChange={e=>setVisitForm({...visitForm,identityVerified:e.target.checked})}/> Identity documentation checked (demo)</label><label><input type="checkbox" checked={visitForm.approvedVisitor} onChange={e=>setVisitForm({...visitForm,approvedVisitor:e.target.checked})}/> Approved-visitor record checked (demo)</label></div>{visitError&&<div className="warning" role="alert">{visitError}</div>}<div className="modal-actions"><button type="button" className="reject neutral-action" onClick={()=>setNewVisitOpen(false)}>Cancel</button><button type="submit" className="btn">Create Pending Request</button></div></form></div></div>}
- {selected&&<div className="modal-backdrop" onClick={()=>setSelected(null)}><div className="modal restriction-modal" role="dialog" aria-modal="true" aria-label="Review visit request" onClick={e=>e.stopPropagation()}><button className="close" aria-label="Close" onClick={()=>setSelected(null)}>×</button><h2>Review Visit Request</h2><p>Check the request and record a review decision.</p><div className="review-data">{[['Request ID',selected.id],['Visitor',selected.visitor],['Relationship',selected.relationship||'Not recorded'],['Prisoner Reference',selected.prisoner],['Requested Date',selected.date],['Status',selected.status],['Previous Review Note',selected.reviewNote||'—']].map(x=><div key={x[0]}><span>{x[0]}</span><strong>{x[1]}</strong></div>)}</div><div className="visit-checks"><label><input type="checkbox" disabled={selected.status!=='Pending'} checked={!!selected.identityVerified} onChange={e=>{const updated={...selected,identityVerified:e.target.checked};setSelected(updated);setRequests(old=>old.map(x=>x.id===updated.id?updated:x))}}/> Identity documents checked (demo)</label><label><input type="checkbox" disabled={selected.status!=='Pending'} checked={!!selected.approvedVisitor} onChange={e=>{const updated={...selected,approvedVisitor:e.target.checked};setSelected(updated);setRequests(old=>old.map(x=>x.id===updated.id?updated:x))}}/> Approved-visitor record checked (demo)</label></div>{selected.status==='Pending'&&<label className="transfer-reason">Decision reason<textarea rows={3} value={visitReviewNote} onChange={e=>setVisitReviewNote(e.target.value)} placeholder="Required for approval or rejection"/></label>}{visitError&&<div className="warning" role="alert">{visitError}</div>}<div className="warning">Verification is simulated. Real eligibility, identity, scheduling, visitation restrictions and access approval require authoritative backend checks.</div><div className="modal-actions"><button className="reject" disabled={selected.status!=='Pending'} onClick={()=>decide('Rejected')}>Reject</button><button className="btn" disabled={selected.status!=='Pending'} onClick={()=>decide('Approved')}>{selected._isReal?'Approve Visit':'Approve Demo Visit'}</button></div>{selected.status==='Approved'&&<button className="table-action" onClick={async()=>{if(selected._isReal){try{await apiRequest(`/VisitAppointments/${selected._backendId}/check-in`,{method:'PUT'});await loadRealVisits();setSelected(null);setNotice('Visitor checked in.');}catch(err){setVisitError(err?.message||'Check-in failed.');}return;}recordEvent('Visits','Visit completed',selected.id);setRequests(old=>old.map(x=>x.id===selected.id?{...x,status:'Completed'}:x));setSelected(null);setNotice('Demo visit marked completed.')}}>{selected._isReal?'Check In Visitor':'Mark Visit Completed (demo)'}</button>}{selected.status==='CheckedIn'&&selected._isReal&&<button className="table-action" onClick={async()=>{try{await apiRequest(`/VisitAppointments/${selected._backendId}/check-out`,{method:'PUT'});await loadRealVisits();setSelected(null);setNotice('Visitor checked out.');}catch(err){setVisitError(err?.message||'Check-out failed.');}}}>Check Out Visitor</button>}</div></div>}</div>
+function getVal(obj, ...keys) {
+  for (const k of keys) {
+    if (obj && obj[k] !== undefined && obj[k] !== null) return obj[k];
+  }
+  return "";
 }
-export default AdminApp;
+
+function formatDate(val) {
+  if (!val) return "—";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val);
+  return d.toLocaleDateString();
+}
+
+function formatDateTime(val) {
+  if (!val) return "—";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return String(val);
+  return d.toLocaleString();
+}
+
+export default function AdminApp({ user, onLogout } = {}) {
+  const [activeTab, setActiveTab] = useState("overview");
+  const [loading, setLoading] = useState(true);
+  const [mutating, setMutating] = useState(false);
+  const [apiError, setApiError] = useState("");
+  const [bannerMsg, setBannerMsg] = useState("");
+
+  // Operational datasets permitted for Administrator role
+  const [prisoners, setPrisoners] = useState([]);
+  const [cells, setCells] = useState([]);
+  const [assignments, setAssignments] = useState([]);
+  const [restrictions, setRestrictions] = useState([]);
+  const [visitors, setVisitors] = useState([]);
+  const [appointments, setAppointments] = useState([]);
+  const [sentences, setSentences] = useState([]);
+
+  // Filtering & pagination
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [page, setPage] = useState(1);
+
+  // Modal & verification state
+  const [modalType, setModalType] = useState(null);
+  const [verifiedIdInfo, setVerifiedIdInfo] = useState(null);
+
+  // Form states
+  const [prisonerForm, setPrisonerForm] = useState({
+    firstName: "",
+    lastName: "",
+    dateOfBirth: "1990-01-01",
+    gender: "Male",
+    legalStatus: "Detainee",
+    prisonerCategory: "General",
+    securityClassification: "Medium",
+    admissionDate: new Date().toISOString().slice(0, 10),
+    status: "Active",
+  });
+
+  const [sentenceForm, setSentenceForm] = useState({
+    prisonerID: "",
+    caseNumber: "",
+    offense: "",
+    sentenceYears: 5,
+    sentencingDate: new Date().toISOString().slice(0, 10),
+    startDate: new Date().toISOString().slice(0, 10),
+  });
+
+  const [cellForm, setCellForm] = useState({
+    cellNumber: "",
+    capacity: 4,
+    securityLevel: "Medium",
+    cellType: "General",
+    status: "Available",
+  });
+
+  const [assignmentForm, setAssignmentForm] = useState({
+    prisonerID: "",
+    cellID: "",
+    remarks: "",
+  });
+
+  const [restrictionForm, setRestrictionForm] = useState({
+    prisonerID1: "",
+    prisonerID2: "",
+    reason: "",
+  });
+
+  const loadAdminData = useCallback(async () => {
+    setLoading(true);
+    setApiError("");
+    try {
+      const [
+        prisonerRows,
+        cellRows,
+        assignmentRows,
+        restrictionRows,
+        visitorRows,
+        appointmentRows,
+        sentenceRows,
+      ] = await Promise.all([
+        adminApi.getPrisoners(),
+        adminApi.getCells(),
+        adminApi.getCellAssignments(),
+        adminApi.getSeparationRestrictions(),
+        adminApi.getVisitors(),
+        adminApi.getVisitAppointments(),
+        adminApi.getSentences(),
+      ]);
+
+      setPrisoners(prisonerRows);
+      setCells(cellRows);
+      setAssignments(assignmentRows);
+      setRestrictions(restrictionRows);
+      setVisitors(visitorRows);
+      setAppointments(appointmentRows);
+      setSentences(sentenceRows);
+    } catch (err) {
+      setApiError(err.message || "Failed to load data from WBC.api.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAdminData();
+  }, [loadAdminData]);
+
+  useEffect(() => {
+    setSearch("");
+    setStatusFilter("ALL");
+    setPage(1);
+  }, [activeTab]);
+
+  const runMutation = async (apiCall, successMessage = "Changes saved.") => {
+    setApiError("");
+    setBannerMsg("");
+    setMutating(true);
+    try {
+      await apiCall();
+      setBannerMsg(successMessage);
+      setModalType(null);
+      await loadAdminData();
+    } catch (err) {
+      setApiError(err.message || "Action failed.");
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleLogoutClick = () => {
+    if (typeof onLogout === "function") {
+      onLogout();
+      return;
+    }
+    localStorage.removeItem("wbc_auth");
+    localStorage.removeItem("wbc_token");
+    localStorage.removeItem("token");
+    localStorage.removeItem("authToken");
+    sessionStorage.clear();
+    window.location.hash = "#/login";
+    window.location.reload();
+  };
+
+  // Lookup maps for fast rendering
+  const prisonerMap = useMemo(() => {
+    const map = new Map();
+    prisoners.forEach((p) => {
+      const id = getVal(p, "prisonerID", "PrisonerID");
+      map.set(
+        id,
+        `${getVal(p, "firstName", "FirstName")} ${getVal(p, "lastName", "LastName")}`.trim()
+      );
+    });
+    return map;
+  }, [prisoners]);
+
+  const cellMap = useMemo(() => {
+    const map = new Map();
+    cells.forEach((c) => {
+      const id = getVal(c, "cellID", "CellID");
+      map.set(id, getVal(c, "cellNumber", "CellNumber"));
+    });
+    return map;
+  }, [cells]);
+
+  const activeOccupancyByCell = useMemo(() => {
+    const counts = new Map();
+    assignments.forEach((a) => {
+      const released = getVal(a, "releasedAt", "ReleasedAt");
+      if (!released) {
+        const cid = getVal(a, "cellID", "CellID");
+        counts.set(cid, (counts.get(cid) || 0) + 1);
+      }
+    });
+    return counts;
+  }, [assignments]);
+
+  // Dashboard summary KPIs
+  const metrics = useMemo(() => {
+    const activePrisoners = prisoners.filter(
+      (p) => String(getVal(p, "status", "Status")).toLowerCase() === "active"
+    ).length;
+    const activeAssignments = assignments.filter(
+      (a) => !getVal(a, "releasedAt", "ReleasedAt")
+    ).length;
+    const totalCapacity = cells.reduce(
+      (sum, c) => sum + Number(getVal(c, "capacity", "Capacity") || 0),
+      0
+    );
+    const occupancyRate =
+      totalCapacity > 0 ? ((activeAssignments / totalCapacity) * 100).toFixed(1) : "0.0";
+    const pendingList = appointments.filter(
+      (ap) => String(getVal(ap, "status", "Status")).toLowerCase() === "pending"
+    );
+    const activeRestrictions = restrictions.filter((r) =>
+      Boolean(getVal(r, "isActive", "IsActive"))
+    ).length;
+
+    return {
+      activePrisoners,
+      activeAssignments,
+      totalCapacity,
+      occupancyRate,
+      pendingList,
+      pendingAppointments: pendingList.length,
+      activeRestrictions,
+    };
+  }, [prisoners, assignments, cells, appointments, restrictions]);
+
+  // Filtered datasets per tab
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+
+    if (activeTab === "prisoners") {
+      return prisoners.filter((p) => {
+        const status = String(getVal(p, "status", "Status"));
+        if (statusFilter !== "ALL" && status.toLowerCase() !== statusFilter.toLowerCase()) {
+          return false;
+        }
+        if (!q) return true;
+        const text = `${getVal(p, "prisonerID", "PrisonerID")} ${getVal(p, "firstName", "FirstName")} ${getVal(p, "lastName", "LastName")} ${getVal(p, "securityClassification", "SecurityClassification")} ${getVal(p, "gender", "Gender")}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "sentences") {
+      return sentences.filter((s) => {
+        if (!q) return true;
+        const pid = getVal(s, "prisonerID", "PrisonerID");
+        const text = `${getVal(s, "sentenceID", "SentenceID")} ${pid} ${prisonerMap.get(pid) || ""} ${getVal(s, "caseNumber", "CaseNumber")} ${getVal(s, "offense", "Offense", "crimeDescription")}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "cells") {
+      return cells.filter((c) => {
+        const status = String(getVal(c, "status", "Status"));
+        if (statusFilter !== "ALL" && status.toLowerCase() !== statusFilter.toLowerCase()) {
+          return false;
+        }
+        if (!q) return true;
+        const text = `${getVal(c, "cellID", "CellID")} ${getVal(c, "cellNumber", "CellNumber")} ${getVal(c, "securityLevel", "SecurityLevel")} ${getVal(c, "cellType", "CellType")}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "assignments") {
+      return assignments.filter((a) => {
+        const isReleased = Boolean(getVal(a, "releasedAt", "ReleasedAt"));
+        if (statusFilter === "ACTIVE" && isReleased) return false;
+        if (statusFilter === "RELEASED" && !isReleased) return false;
+        if (!q) return true;
+        const pid = getVal(a, "prisonerID", "PrisonerID");
+        const cid = getVal(a, "cellID", "CellID");
+        const text = `${getVal(a, "assignmentID", "AssignmentID")} ${pid} ${prisonerMap.get(pid) || ""} ${cid} ${cellMap.get(cid) || ""}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "restrictions") {
+      return restrictions.filter((r) => {
+        const active = Boolean(getVal(r, "isActive", "IsActive"));
+        if (statusFilter === "ACTIVE" && !active) return false;
+        if (statusFilter === "INACTIVE" && active) return false;
+        if (!q) return true;
+        const p1 = getVal(r, "prisonerID1", "PrisonerID1");
+        const p2 = getVal(r, "prisonerID2", "PrisonerID2");
+        const text = `${getVal(r, "restrictionID", "RestrictionID")} ${p1} ${prisonerMap.get(p1) || ""} ${p2} ${prisonerMap.get(p2) || ""} ${getVal(r, "reason", "Reason")}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "visitors") {
+      return visitors.filter((v) => {
+        if (!q) return true;
+        const text = `${getVal(v, "visitorID", "VisitorID")} ${getVal(v, "firstName", "FirstName")} ${getVal(v, "lastName", "LastName")} ${getVal(v, "email", "Email")} ${getVal(v, "contactNumber", "ContactNumber", "phoneNumber")}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    if (activeTab === "appointments") {
+      return appointments.filter((ap) => {
+        const status = String(getVal(ap, "status", "Status"));
+        if (statusFilter !== "ALL" && status.toLowerCase() !== statusFilter.toLowerCase()) {
+          return false;
+        }
+        if (!q) return true;
+        const pid = getVal(ap, "prisonerID", "PrisonerID");
+        const text = `${getVal(ap, "appointmentID", "AppointmentID")} ${getVal(ap, "visitorID", "VisitorID")} ${pid} ${prisonerMap.get(pid) || ""} ${status}`.toLowerCase();
+        return text.includes(q);
+      });
+    }
+
+    return [];
+  }, [
+    activeTab,
+    search,
+    statusFilter,
+    prisoners,
+    sentences,
+    cells,
+    assignments,
+    restrictions,
+    visitors,
+    appointments,
+    prisonerMap,
+    cellMap,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows = useMemo(
+    () => filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredRows, safePage]
+  );
+
+  const handleViewVisitorId = async (visitorId) => {
+    setApiError("");
+    try {
+      const res = await adminApi.getVisitorVerificationId(visitorId);
+      setVerifiedIdInfo({
+        visitorId,
+        value:
+          res?.identificationNumber ||
+          res?.verificationId ||
+          res?.decryptedId ||
+          JSON.stringify(res),
+      });
+    } catch (err) {
+      setApiError(err.message || "Unable to decrypt visitor identification number.");
+    }
+  };
+
+  return (
+    <div className="wbc-adm-root">
+      <style>{`
+        .wbc-adm-root {
+          min-height: 100vh;
+          background: #f4f6ff;
+          color: #1f2430;
+          font-family: "Poppins", system-ui, -apple-system, sans-serif;
+        }
+        .wbc-adm-root * { box-sizing: border-box; }
+        .wbc-adm-topbar {
+          background: #0d1452;
+          color: #fff;
+          padding: 14px 24px;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+        }
+        .wbc-adm-brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; }
+        .wbc-adm-brand span { font-size: 0.78rem; color: #b9c5f0; }
+        .wbc-adm-top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .wbc-adm-nav {
+          background: #fff;
+          border-bottom: 1px solid #dce1f2;
+          padding: 10px 24px;
+          display: flex;
+          gap: 8px;
+          overflow-x: auto;
+        }
+        .wbc-adm-tab {
+          border: 1px solid #dce1f2;
+          background: #f8f9fe;
+          color: #1a237e;
+          padding: 7px 13px;
+          border-radius: 8px;
+          font-size: 0.8rem;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .wbc-adm-tab.active {
+          background: #1a237e;
+          color: #fff;
+          border-color: #1a237e;
+        }
+        .wbc-adm-main {
+          max-width: 1440px;
+          margin: 0 auto;
+          padding: 20px 24px;
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+        .wbc-adm-banner {
+          padding: 12px 16px;
+          border-radius: 10px;
+          font-size: 0.84rem;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 12px;
+        }
+        .wbc-adm-banner.error { background: #fde8e8; border: 1px solid #f5c2c2; color: #9b1c1c; }
+        .wbc-adm-banner.ok { background: #e3f5ea; border: 1px solid #b5dfc6; color: #12582e; }
+        .wbc-adm-kpis {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+          gap: 14px;
+        }
+        .wbc-adm-kpi {
+          background: #fff;
+          border: 1px solid #dce1f2;
+          border-left: 4px solid #1a237e;
+          border-radius: 12px;
+          padding: 16px;
+        }
+        .wbc-adm-kpi span { font-size: 0.78rem; color: #5e667a; font-weight: 600; }
+        .wbc-adm-kpi strong { display: block; font-size: 1.55rem; color: #1a237e; margin-top: 4px; }
+        .wbc-adm-card {
+          background: #fff;
+          border: 1px solid #dce1f2;
+          border-radius: 12px;
+          padding: 18px;
+        }
+        .wbc-adm-toolbar {
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          margin-bottom: 14px;
+        }
+        .wbc-adm-filters { display: flex; flex-wrap: wrap; gap: 10px; flex: 1; }
+        .wbc-adm-input, .wbc-adm-select {
+          padding: 8px 11px;
+          border: 1px solid #dce1f2;
+          border-radius: 8px;
+          font-size: 0.83rem;
+          background: #fff;
+          color: #1f2430;
+        }
+        .wbc-adm-input { min-width: 220px; flex: 1; max-width: 340px; }
+        .wbc-adm-btn {
+          padding: 8px 14px;
+          border-radius: 8px;
+          border: 1px solid transparent;
+          font-size: 0.8rem;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .wbc-adm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+        .wbc-adm-btn-primary { background: #1a237e; color: #fff; }
+        .wbc-adm-btn-secondary { background: #e8eaf6; color: #1a237e; border-color: #c5cae9; }
+        .wbc-adm-btn-danger { background: #c62828; color: #fff; }
+        .wbc-adm-btn-ghost { background: transparent; color: #fff; border-color: rgba(255,255,255,0.35); }
+        .wbc-adm-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #dce1f2; border-radius: 10px; }
+        .wbc-adm-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+        .wbc-adm-table th {
+          background: #f0f3fc;
+          color: #1a237e;
+          text-align: left;
+          padding: 10px 12px;
+          border-bottom: 1px solid #dce1f2;
+          white-space: nowrap;
+        }
+        .wbc-adm-table td {
+          padding: 10px 12px;
+          border-bottom: 1px solid #eef1fa;
+          vertical-align: middle;
+        }
+        .wbc-adm-pill {
+          display: inline-block;
+          padding: 2px 9px;
+          border-radius: 999px;
+          font-size: 0.72rem;
+          font-weight: 600;
+          background: #e8eaf6;
+          color: #1a237e;
+        }
+        .wbc-adm-pill.ok { background: #e3f5ea; color: #156937; }
+        .wbc-adm-pill.warn { background: #fff4db; color: #8f5b00; }
+        .wbc-adm-pill.bad { background: #fde8e8; color: #b71c1c; }
+        .wbc-adm-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+        .wbc-adm-pager {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 10px;
+          margin-top: 12px;
+          font-size: 0.8rem;
+          color: #5e667a;
+        }
+        .wbc-adm-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(13, 20, 82, 0.55);
+          display: grid;
+          place-items: center;
+          padding: 16px;
+          z-index: 60;
+        }
+        .wbc-adm-modal {
+          background: #fff;
+          border-radius: 12px;
+          width: 100%;
+          max-width: 500px;
+          max-height: 90vh;
+          overflow-y: auto;
+          padding: 20px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .wbc-adm-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 600; color: #1a237e; }
+        .wbc-adm-field input, .wbc-adm-field select { padding: 8px 10px; border: 1px solid #dce1f2; border-radius: 8px; font-size: 0.84rem; }
+        .wbc-adm-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        @media (max-width: 640px) {
+          .wbc-adm-main, .wbc-adm-topbar, .wbc-adm-nav { padding: 12px; }
+          .wbc-adm-grid2 { grid-template-columns: 1fr; }
+        }
+      `}</style>
+
+      <header className="wbc-adm-topbar">
+        <div className="wbc-adm-brand">
+          <h1>W.B.C Administrator Dashboard</h1>
+          <span>
+            {user?.email ? `Signed in as ${user.email}` : "Operational Custody & Visitation Control"}
+          </span>
+        </div>
+        <div className="wbc-adm-top-actions">
+          <button
+            type="button"
+            className="wbc-adm-btn wbc-adm-btn-secondary"
+            onClick={loadAdminData}
+            disabled={loading || mutating}
+          >
+            {loading ? "Syncing..." : "Refresh Data"}
+          </button>
+          <button
+            type="button"
+            className="wbc-adm-btn wbc-adm-btn-ghost"
+            onClick={handleLogoutClick}
+          >
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <nav className="wbc-adm-nav">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`wbc-adm-tab ${activeTab === t.id ? "active" : ""}`}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.label}
+            {t.id === "appointments" && metrics.pendingAppointments > 0
+              ? ` (${metrics.pendingAppointments})`
+              : ""}
+          </button>
+        ))}
+      </nav>
+
+      <main className="wbc-adm-main">
+        {apiError && (
+          <div className="wbc-adm-banner error">
+            <span>{apiError}</span>
+            <button type="button" className="wbc-adm-btn" onClick={() => setApiError("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {bannerMsg && (
+          <div className="wbc-adm-banner ok">
+            <span>{bannerMsg}</span>
+            <button type="button" className="wbc-adm-btn" onClick={() => setBannerMsg("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {verifiedIdInfo && (
+          <div className="wbc-adm-banner ok">
+            <span>
+              <strong>Visitor #{verifiedIdInfo.visitorId} Verified ID:</strong>{" "}
+              <code>{verifiedIdInfo.value}</code>
+            </span>
+            <button
+              type="button"
+              className="wbc-adm-btn wbc-adm-btn-secondary"
+              onClick={() => setVerifiedIdInfo(null)}
+            >
+              Hide ID
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="wbc-adm-card">Loading live operational records from WBC.api...</div>
+        ) : activeTab === "overview" ? (
+          <>
+            <section className="wbc-adm-kpis">
+              <div className="wbc-adm-kpi">
+                <span>Active Prisoners</span>
+                <strong>{metrics.activePrisoners.toLocaleString()}</strong>
+              </div>
+              <div className="wbc-adm-kpi">
+                <span>Total Cells</span>
+                <strong>{cells.length.toLocaleString()}</strong>
+              </div>
+              <div className="wbc-adm-kpi">
+                <span>Active Cell Assignments</span>
+                <strong>
+                  {metrics.activeAssignments.toLocaleString()} / {metrics.totalCapacity.toLocaleString()} ({metrics.occupancyRate}%)
+                </strong>
+              </div>
+              <div className="wbc-adm-kpi">
+                <span>Active Separation Restrictions</span>
+                <strong>{metrics.activeRestrictions.toLocaleString()}</strong>
+              </div>
+              <div className="wbc-adm-kpi">
+                <span>Registered Visitors</span>
+                <strong>{visitors.length.toLocaleString()}</strong>
+              </div>
+              <div className="wbc-adm-kpi">
+                <span>Pending Visit Appointments</span>
+                <strong>{metrics.pendingAppointments.toLocaleString()}</strong>
+              </div>
+            </section>
+
+            <section className="wbc-adm-card">
+              <div className="wbc-adm-toolbar">
+                <strong>Pending Visit Appointments</strong>
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-secondary"
+                  onClick={() => setActiveTab("appointments")}
+                >
+                  View All Appointments
+                </button>
+              </div>
+              <div className="wbc-adm-table-wrap">
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Visitor ID</th>
+                      <th>Prisoner</th>
+                      <th>Scheduled Date</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {metrics.pendingList.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} style={{ textAlign: "center", color: "#5e667a" }}>
+                          No pending visit appointments awaiting approval.
+                        </td>
+                      </tr>
+                    ) : (
+                      metrics.pendingList.slice(0, 8).map((ap) => {
+                        const id = getVal(ap, "appointmentID", "AppointmentID");
+                        const pid = getVal(ap, "prisonerID", "PrisonerID");
+                        return (
+                          <tr key={id}>
+                            <td>#{id}</td>
+                            <td>Visitor #{getVal(ap, "visitorID", "VisitorID")}</td>
+                            <td>
+                              #{pid} {prisonerMap.get(pid) ? `— ${prisonerMap.get(pid)}` : ""}
+                            </td>
+                            <td>
+                              {formatDate(getVal(ap, "appointmentDate", "AppointmentDate"))}{" "}
+                              {getVal(ap, "startTime", "StartTime")
+                                ? `(${getVal(ap, "startTime", "StartTime")} - ${getVal(ap, "endTime", "EndTime")})`
+                                : ""}
+                            </td>
+                            <td>
+                              <span className="wbc-adm-pill warn">Pending</span>
+                            </td>
+                            <td>
+                              <div className="wbc-adm-actions">
+                                <button
+                                  type="button"
+                                  className="wbc-adm-btn wbc-adm-btn-primary"
+                                  disabled={mutating}
+                                  onClick={() =>
+                                    runMutation(
+                                      () => adminApi.approveAppointment(id),
+                                      `Appointment #${id} approved.`
+                                    )
+                                  }
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  className="wbc-adm-btn wbc-adm-btn-danger"
+                                  disabled={mutating}
+                                  onClick={() =>
+                                    runMutation(
+                                      () =>
+                                        adminApi.rejectAppointment(
+                                          id,
+                                          "Rejected by administrator"
+                                        ),
+                                      `Appointment #${id} rejected.`
+                                    )
+                                  }
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        ) : (
+          <section className="wbc-adm-card">
+            <div className="wbc-adm-toolbar">
+              <div className="wbc-adm-filters">
+                <input
+                  className="wbc-adm-input"
+                  type="search"
+                  placeholder={`Search ${activeTab}...`}
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                />
+
+                {activeTab === "prisoners" && (
+                  <select
+                    className="wbc-adm-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Statuses</option>
+                    <option value="Active">Active</option>
+                    <option value="Released">Released</option>
+                    <option value="Transferred">Transferred</option>
+                  </select>
+                )}
+
+                {activeTab === "cells" && (
+                  <select
+                    className="wbc-adm-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Cell Statuses</option>
+                    <option value="Available">Available</option>
+                    <option value="Partially Occupied">Partially Occupied</option>
+                    <option value="Full">Full</option>
+                    <option value="Maintenance">Maintenance</option>
+                  </select>
+                )}
+
+                {activeTab === "assignments" && (
+                  <select
+                    className="wbc-adm-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Assignments</option>
+                    <option value="ACTIVE">Active Only</option>
+                    <option value="RELEASED">Released Only</option>
+                  </select>
+                )}
+
+                {activeTab === "restrictions" && (
+                  <select
+                    className="wbc-adm-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Restrictions</option>
+                    <option value="ACTIVE">Active</option>
+                    <option value="INACTIVE">Inactive</option>
+                  </select>
+                )}
+
+                {activeTab === "appointments" && (
+                  <select
+                    className="wbc-adm-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      setStatusFilter(e.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="ALL">All Appointments</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Approved">Approved</option>
+                    <option value="CheckedIn">Checked In</option>
+                    <option value="CheckedOut">Checked Out</option>
+                    <option value="Rejected">Rejected</option>
+                    <option value="Cancelled">Cancelled</option>
+                  </select>
+                )}
+              </div>
+
+              {activeTab === "prisoners" && (
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-primary"
+                  onClick={() => setModalType("prisoner")}
+                >
+                  + Add Prisoner
+                </button>
+              )}
+              {activeTab === "sentences" && (
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-primary"
+                  onClick={() => setModalType("sentence")}
+                >
+                  + Add Sentence
+                </button>
+              )}
+              {activeTab === "cells" && (
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-primary"
+                  onClick={() => setModalType("cell")}
+                >
+                  + Add Cell
+                </button>
+              )}
+              {activeTab === "assignments" && (
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-primary"
+                  onClick={() => setModalType("assignment")}
+                >
+                  + Assign Prisoner
+                </button>
+              )}
+              {activeTab === "restrictions" && (
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-primary"
+                  onClick={() => setModalType("restriction")}
+                >
+                  + Add Restriction
+                </button>
+              )}
+            </div>
+
+            <div className="wbc-adm-table-wrap">
+              {activeTab === "prisoners" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Full Name</th>
+                      <th>Gender</th>
+                      <th>Security</th>
+                      <th>Legal Status</th>
+                      <th>Admission Date</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((p) => {
+                      const id = getVal(p, "prisonerID", "PrisonerID");
+                      const status = String(getVal(p, "status", "Status"));
+                      return (
+                        <tr key={id}>
+                          <td>#{id}</td>
+                          <td>
+                            <strong>
+                              {getVal(p, "firstName", "FirstName")}{" "}
+                              {getVal(p, "lastName", "LastName")}
+                            </strong>
+                          </td>
+                          <td>{getVal(p, "gender", "Gender")}</td>
+                          <td>{getVal(p, "securityClassification", "SecurityClassification")}</td>
+                          <td>{getVal(p, "legalStatus", "LegalStatus")}</td>
+                          <td>{formatDate(getVal(p, "admissionDate", "AdmissionDate"))}</td>
+                          <td>
+                            <span className={`wbc-adm-pill ${status === "Active" ? "ok" : "warn"}`}>
+                              {status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "sentences" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>Sentence ID</th>
+                      <th>Prisoner</th>
+                      <th>Case Number</th>
+                      <th>Offense</th>
+                      <th>Years</th>
+                      <th>Start Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((s) => {
+                      const sid = getVal(s, "sentenceID", "SentenceID");
+                      const pid = getVal(s, "prisonerID", "PrisonerID");
+                      return (
+                        <tr key={sid}>
+                          <td>#{sid}</td>
+                          <td>
+                            #{pid} {prisonerMap.get(pid) ? `— ${prisonerMap.get(pid)}` : ""}
+                          </td>
+                          <td>{getVal(s, "caseNumber", "CaseNumber")}</td>
+                          <td>{getVal(s, "offense", "Offense", "crimeDescription") || "—"}</td>
+                          <td>
+                            {getVal(s, "sentenceYears", "SentenceYears", "durationMonths") || "—"}
+                          </td>
+                          <td>{formatDate(getVal(s, "startDate", "StartDate"))}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "cells" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>Cell ID</th>
+                      <th>Cell Number</th>
+                      <th>Security Level</th>
+                      <th>Type</th>
+                      <th>Occupancy</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((c) => {
+                      const cid = getVal(c, "cellID", "CellID");
+                      const cap = Number(getVal(c, "capacity", "Capacity") || 0);
+                      const occ = activeOccupancyByCell.get(cid) || 0;
+                      const status = String(getVal(c, "status", "Status"));
+                      return (
+                        <tr key={cid}>
+                          <td>#{cid}</td>
+                          <td>
+                            <strong>{getVal(c, "cellNumber", "CellNumber")}</strong>
+                          </td>
+                          <td>{getVal(c, "securityLevel", "SecurityLevel")}</td>
+                          <td>{getVal(c, "cellType", "CellType")}</td>
+                          <td>
+                            {occ} / {cap}
+                          </td>
+                          <td>
+                            <span
+                              className={`wbc-adm-pill ${
+                                status === "Available"
+                                  ? "ok"
+                                  : status === "Full"
+                                  ? "bad"
+                                  : "warn"
+                              }`}
+                            >
+                              {status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "assignments" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Prisoner</th>
+                      <th>Cell</th>
+                      <th>Assigned At</th>
+                      <th>Released At</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((a) => {
+                      const aid = getVal(a, "assignmentID", "AssignmentID");
+                      const pid = getVal(a, "prisonerID", "PrisonerID");
+                      const cid = getVal(a, "cellID", "CellID");
+                      const released = getVal(a, "releasedAt", "ReleasedAt");
+                      return (
+                        <tr key={aid}>
+                          <td>#{aid}</td>
+                          <td>
+                            #{pid} {prisonerMap.get(pid) ? `— ${prisonerMap.get(pid)}` : ""}
+                          </td>
+                          <td>{cellMap.get(cid) || `Cell #${cid}`}</td>
+                          <td>{formatDateTime(getVal(a, "assignedAt", "AssignedAt"))}</td>
+                          <td>
+                            {released ? (
+                              formatDateTime(released)
+                            ) : (
+                              <span className="wbc-adm-pill ok">Active</span>
+                            )}
+                          </td>
+                          <td>
+                            {!released && (
+                              <button
+                                type="button"
+                                className="wbc-adm-btn wbc-adm-btn-secondary"
+                                disabled={mutating}
+                                onClick={() =>
+                                  runMutation(
+                                    () => adminApi.releaseCellAssignment(aid),
+                                    `Assignment #${aid} released.`
+                                  )
+                                }
+                              >
+                                Release
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "restrictions" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Prisoner 1</th>
+                      <th>Prisoner 2</th>
+                      <th>Reason</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((r) => {
+                      const rid = getVal(r, "restrictionID", "RestrictionID");
+                      const p1 = getVal(r, "prisonerID1", "PrisonerID1");
+                      const p2 = getVal(r, "prisonerID2", "PrisonerID2");
+                      const active = Boolean(getVal(r, "isActive", "IsActive"));
+                      return (
+                        <tr key={rid}>
+                          <td>#{rid}</td>
+                          <td>
+                            #{p1} {prisonerMap.get(p1) ? `— ${prisonerMap.get(p1)}` : ""}
+                          </td>
+                          <td>
+                            #{p2} {prisonerMap.get(p2) ? `— ${prisonerMap.get(p2)}` : ""}
+                          </td>
+                          <td>{getVal(r, "reason", "Reason") || "—"}</td>
+                          <td>
+                            <span className={`wbc-adm-pill ${active ? "bad" : "ok"}`}>
+                              {active ? "Active" : "Inactive"}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="wbc-adm-btn wbc-adm-btn-secondary"
+                              disabled={mutating}
+                              onClick={() =>
+                                runMutation(
+                                  () =>
+                                    adminApi.updateSeparationRestriction(rid, {
+                                      reason: getVal(r, "reason", "Reason") || "Updated by admin",
+                                      isActive: !active,
+                                    }),
+                                  `Restriction #${rid} updated.`
+                                )
+                              }
+                            >
+                              {active ? "Deactivate" : "Reactivate"}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "visitors" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>Visitor ID</th>
+                      <th>Full Name</th>
+                      <th>Contact</th>
+                      <th>Relationship</th>
+                      <th>ID Verification</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((v) => {
+                      const vid = getVal(v, "visitorID", "VisitorID");
+                      return (
+                        <tr key={vid}>
+                          <td>#{vid}</td>
+                          <td>
+                            <strong>
+                              {getVal(v, "firstName", "FirstName")}{" "}
+                              {getVal(v, "lastName", "LastName")}
+                            </strong>
+                          </td>
+                          <td>
+                            {getVal(v, "contactNumber", "ContactNumber", "phoneNumber", "email") ||
+                              "—"}
+                          </td>
+                          <td>
+                            {getVal(v, "relationship", "Relationship", "relationshipToPrisoner") ||
+                              "—"}
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className="wbc-adm-btn wbc-adm-btn-secondary"
+                              onClick={() => handleViewVisitorId(vid)}
+                            >
+                              View Decrypted ID
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+
+              {activeTab === "appointments" && (
+                <table className="wbc-adm-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Visitor ID</th>
+                      <th>Prisoner</th>
+                      <th>Date & Time</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRows.map((ap) => {
+                      const id = getVal(ap, "appointmentID", "AppointmentID");
+                      const pid = getVal(ap, "prisonerID", "PrisonerID");
+                      const status = String(getVal(ap, "status", "Status"));
+                      return (
+                        <tr key={id}>
+                          <td>#{id}</td>
+                          <td>Visitor #{getVal(ap, "visitorID", "VisitorID")}</td>
+                          <td>
+                            #{pid} {prisonerMap.get(pid) ? `— ${prisonerMap.get(pid)}` : ""}
+                          </td>
+                          <td>
+                            {formatDate(getVal(ap, "appointmentDate", "AppointmentDate"))}{" "}
+                            {getVal(ap, "startTime", "StartTime")
+                              ? `(${getVal(ap, "startTime", "StartTime")} - ${getVal(ap, "endTime", "EndTime")})`
+                              : ""}
+                          </td>
+                          <td>
+                            <span
+                              className={`wbc-adm-pill ${
+                                status === "Approved" || status === "CheckedOut"
+                                  ? "ok"
+                                  : status === "Pending" || status === "CheckedIn"
+                                  ? "warn"
+                                  : "bad"
+                              }`}
+                            >
+                              {status}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="wbc-adm-actions">
+                              {status === "Pending" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="wbc-adm-btn wbc-adm-btn-primary"
+                                    disabled={mutating}
+                                    onClick={() =>
+                                      runMutation(
+                                        () => adminApi.approveAppointment(id),
+                                        `Appointment #${id} approved.`
+                                      )
+                                    }
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="wbc-adm-btn wbc-adm-btn-danger"
+                                    disabled={mutating}
+                                    onClick={() =>
+                                      runMutation(
+                                        () =>
+                                          adminApi.rejectAppointment(
+                                            id,
+                                            "Rejected by administrator"
+                                          ),
+                                        `Appointment #${id} rejected.`
+                                      )
+                                    }
+                                  >
+                                    Reject
+                                  </button>
+                                </>
+                              )}
+                              {status === "Approved" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="wbc-adm-btn wbc-adm-btn-primary"
+                                    disabled={mutating}
+                                    onClick={() =>
+                                      runMutation(
+                                        () => adminApi.checkInAppointment(id),
+                                        `Visitor checked in for #${id}.`
+                                      )
+                                    }
+                                  >
+                                    Check In
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                                    disabled={mutating}
+                                    onClick={() =>
+                                      runMutation(
+                                        () => adminApi.cancelAppointment(id),
+                                        `Appointment #${id} cancelled.`
+                                      )
+                                    }
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              )}
+                              {status === "CheckedIn" && (
+                                <button
+                                  type="button"
+                                  className="wbc-adm-btn wbc-adm-btn-primary"
+                                  disabled={mutating}
+                                  onClick={() =>
+                                    runMutation(
+                                      () => adminApi.checkOutAppointment(id),
+                                      `Visitor checked out for #${id}.`
+                                    )
+                                  }
+                                >
+                                  Check Out
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="wbc-adm-pager">
+              <span>
+                Showing {pagedRows.length} of {filteredRows.length.toLocaleString()} records
+              </span>
+              <div className="wbc-adm-actions">
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-secondary"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="wbc-adm-btn wbc-adm-btn-secondary"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Create Modals */}
+      {modalType && (
+        <div className="wbc-adm-backdrop" onClick={() => setModalType(null)}>
+          <div className="wbc-adm-modal" onClick={(e) => e.stopPropagation()}>
+            {modalType === "prisoner" && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runMutation(
+                    () => adminApi.createPrisoner(prisonerForm),
+                    "Prisoner record created."
+                  );
+                }}
+              >
+                <h3>Add Prisoner</h3>
+                <div className="wbc-adm-grid2">
+                  <label className="wbc-adm-field">
+                    First Name
+                    <input
+                      required
+                      value={prisonerForm.firstName}
+                      onChange={(e) =>
+                        setPrisonerForm({ ...prisonerForm, firstName: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Last Name
+                    <input
+                      required
+                      value={prisonerForm.lastName}
+                      onChange={(e) =>
+                        setPrisonerForm({ ...prisonerForm, lastName: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Date of Birth
+                    <input
+                      type="date"
+                      required
+                      value={prisonerForm.dateOfBirth}
+                      onChange={(e) =>
+                        setPrisonerForm({ ...prisonerForm, dateOfBirth: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Gender
+                    <select
+                      value={prisonerForm.gender}
+                      onChange={(e) =>
+                        setPrisonerForm({ ...prisonerForm, gender: e.target.value })
+                      }
+                    >
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                    </select>
+                  </label>
+                  <label className="wbc-adm-field">
+                    Security Classification
+                    <select
+                      value={prisonerForm.securityClassification}
+                      onChange={(e) =>
+                        setPrisonerForm({
+                          ...prisonerForm,
+                          securityClassification: e.target.value,
+                        })
+                      }
+                    >
+                      <option value="Minimum">Minimum</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Maximum">Maximum</option>
+                    </select>
+                  </label>
+                  <label className="wbc-adm-field">
+                    Admission Date
+                    <input
+                      type="date"
+                      required
+                      value={prisonerForm.admissionDate}
+                      onChange={(e) =>
+                        setPrisonerForm({ ...prisonerForm, admissionDate: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setModalType(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-primary"
+                    disabled={mutating}
+                  >
+                    Save Prisoner
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {modalType === "sentence" && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runMutation(
+                    () =>
+                      adminApi.createSentence({
+                        ...sentenceForm,
+                        prisonerID: Number(sentenceForm.prisonerID),
+                        sentenceYears: Number(sentenceForm.sentenceYears),
+                      }),
+                    "Sentence record created."
+                  );
+                }}
+              >
+                <h3>Add Prisoner Sentence</h3>
+                <label className="wbc-adm-field">
+                  Prisoner ID
+                  <input
+                    type="number"
+                    required
+                    value={sentenceForm.prisonerID}
+                    onChange={(e) =>
+                      setSentenceForm({ ...sentenceForm, prisonerID: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="wbc-adm-field">
+                  Case Number
+                  <input
+                    required
+                    value={sentenceForm.caseNumber}
+                    onChange={(e) =>
+                      setSentenceForm({ ...sentenceForm, caseNumber: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="wbc-adm-field">
+                  Offense
+                  <input
+                    required
+                    value={sentenceForm.offense}
+                    onChange={(e) =>
+                      setSentenceForm({ ...sentenceForm, offense: e.target.value })
+                    }
+                  />
+                </label>
+                <div className="wbc-adm-grid2">
+                  <label className="wbc-adm-field">
+                    Duration (Years)
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={sentenceForm.sentenceYears}
+                      onChange={(e) =>
+                        setSentenceForm({ ...sentenceForm, sentenceYears: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Start Date
+                    <input
+                      type="date"
+                      required
+                      value={sentenceForm.startDate}
+                      onChange={(e) =>
+                        setSentenceForm({ ...sentenceForm, startDate: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setModalType(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-primary"
+                    disabled={mutating}
+                  >
+                    Save Sentence
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {modalType === "cell" && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runMutation(
+                    () =>
+                      adminApi.createCell({
+                        ...cellForm,
+                        capacity: Number(cellForm.capacity),
+                      }),
+                    "Cell created."
+                  );
+                }}
+              >
+                <h3>Add Cell</h3>
+                <div className="wbc-adm-grid2">
+                  <label className="wbc-adm-field">
+                    Cell Number
+                    <input
+                      required
+                      value={cellForm.cellNumber}
+                      onChange={(e) =>
+                        setCellForm({ ...cellForm, cellNumber: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Capacity
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={cellForm.capacity}
+                      onChange={(e) =>
+                        setCellForm({ ...cellForm, capacity: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Security Level
+                    <select
+                      value={cellForm.securityLevel}
+                      onChange={(e) =>
+                        setCellForm({ ...cellForm, securityLevel: e.target.value })
+                      }
+                    >
+                      <option value="Minimum">Minimum</option>
+                      <option value="Medium">Medium</option>
+                      <option value="Maximum">Maximum</option>
+                    </select>
+                  </label>
+                  <label className="wbc-adm-field">
+                    Cell Type
+                    <input
+                      required
+                      value={cellForm.cellType}
+                      onChange={(e) =>
+                        setCellForm({ ...cellForm, cellType: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setModalType(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-primary"
+                    disabled={mutating}
+                  >
+                    Save Cell
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {modalType === "assignment" && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runMutation(
+                    () =>
+                      adminApi.createCellAssignment({
+                        prisonerID: Number(assignmentForm.prisonerID),
+                        cellID: Number(assignmentForm.cellID),
+                        remarks: assignmentForm.remarks,
+                      }),
+                    "Prisoner assigned to cell."
+                  );
+                }}
+              >
+                <h3>Assign Prisoner to Cell</h3>
+                <label className="wbc-adm-field">
+                  Prisoner ID
+                  <input
+                    type="number"
+                    required
+                    value={assignmentForm.prisonerID}
+                    onChange={(e) =>
+                      setAssignmentForm({ ...assignmentForm, prisonerID: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="wbc-adm-field">
+                  Cell ID
+                  <input
+                    type="number"
+                    required
+                    value={assignmentForm.cellID}
+                    onChange={(e) =>
+                      setAssignmentForm({ ...assignmentForm, cellID: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="wbc-adm-field">
+                  Remarks
+                  <input
+                    value={assignmentForm.remarks}
+                    onChange={(e) =>
+                      setAssignmentForm({ ...assignmentForm, remarks: e.target.value })
+                    }
+                  />
+                </label>
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setModalType(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-primary"
+                    disabled={mutating}
+                  >
+                    Assign
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {modalType === "restriction" && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runMutation(
+                    () =>
+                      adminApi.createSeparationRestriction({
+                        prisonerID1: Number(restrictionForm.prisonerID1),
+                        prisonerID2: Number(restrictionForm.prisonerID2),
+                        reason: restrictionForm.reason,
+                      }),
+                    "Separation restriction created."
+                  );
+                }}
+              >
+                <h3>Add Separation Restriction</h3>
+                <div className="wbc-adm-grid2">
+                  <label className="wbc-adm-field">
+                    Prisoner ID 1
+                    <input
+                      type="number"
+                      required
+                      value={restrictionForm.prisonerID1}
+                      onChange={(e) =>
+                        setRestrictionForm({ ...restrictionForm, prisonerID1: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="wbc-adm-field">
+                    Prisoner ID 2
+                    <input
+                      type="number"
+                      required
+                      value={restrictionForm.prisonerID2}
+                      onChange={(e) =>
+                        setRestrictionForm({ ...restrictionForm, prisonerID2: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <label className="wbc-adm-field">
+                  Reason
+                  <input
+                    required
+                    value={restrictionForm.reason}
+                    onChange={(e) =>
+                      setRestrictionForm({ ...restrictionForm, reason: e.target.value })
+                    }
+                  />
+                </label>
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setModalType(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-primary"
+                    disabled={mutating}
+                  >
+                    Save Restriction
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
 import { AnimatedNumber, DeltaBadge } from "../home";
+import { TableSkeleton } from "../../components/Skeleton";
+import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
 
 const PAGE_SIZE = 8;
 const CELL_STATE_KEY = "wbc_cell_list_state";
@@ -49,15 +51,27 @@ function classBadgeClass(level) {
   return "e-badge e-badge-neutral";
 }
 
+export function renderCellGenderBadge(gender) {
+  if (gender === "Female") {
+    return <span className="e-badge e-badge-female">For Female</span>;
+  }
+  if (gender === "Male") {
+    return <span className="e-badge e-badge-male">Male</span>;
+  }
+  return null;
+}
+
 export default function CellList() {
-  const { cells, prisoners, buildings, dailyStats } = usePrisoners();
+  const { cells, prisoners, buildings, dailyStats, loading, error } = usePrisoners();
   const saved = useMemo(() => readSavedState(), []);
 
   const [query, setQuery] = useState(saved?.query ?? "");
+  const debouncedQuery = useDebouncedValue(query, 180);
   const [cellIdFilter, setCellIdFilter] = useState(saved?.cellIdFilter ?? "All");
   const [buildingFilter, setBuildingFilter] = useState(saved?.buildingFilter ?? "All");
   const [blockFilter, setBlockFilter] = useState(saved?.blockFilter ?? "All");
   const [classFilter, setClassFilter] = useState(saved?.classFilter ?? "All");
+  const [genderFilter, setGenderFilter] = useState(saved?.genderFilter ?? "All");
   const [statusFilter, setStatusFilter] = useState(saved?.statusFilter ?? "All");
   const [occupancyFilter, setOccupancyFilter] = useState(saved?.occupancyFilter ?? "All");
   const [page, setPage] = useState(saved?.page ?? 1);
@@ -93,7 +107,7 @@ export default function CellList() {
   }, [buildings, cells]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return cells.filter((c) => {
       const occ = Array.isArray(c.occupants) ? c.occupants.length : 0;
       const cellBuilding = c.building || STARTER_BUILDING;
@@ -107,6 +121,7 @@ export default function CellList() {
         cellBuilding.toLowerCase().includes(q) ||
         cellBlock.toLowerCase().includes(q) ||
         String(c.classification || "").toLowerCase().includes(q) ||
+        String(c.gender || "").toLowerCase().includes(q) ||
         String(c.status || "").toLowerCase().includes(q);
 
       const matchesId = cellIdFilter === "All" || String(c.id) === String(cellIdFilter);
@@ -119,6 +134,8 @@ export default function CellList() {
         (classFilter === "High"
           ? c.classification === "High" || c.classification === "Maximum"
           : c.classification === classFilter);
+      const matchesGender =
+        genderFilter === "All" || c.gender === genderFilter;
       const matchesStatus = statusFilter === "All" || c.status === statusFilter;
 
       const ratio = c.capacity > 0 ? occ / c.capacity : 0;
@@ -140,17 +157,19 @@ export default function CellList() {
         matchesBuilding &&
         matchesBlock &&
         matchesClass &&
+        matchesGender &&
         matchesStatus &&
         matchesOccupancy
       );
     });
   }, [
     cells,
-    query,
+    debouncedQuery,
     cellIdFilter,
     buildingFilter,
     blockFilter,
     classFilter,
+    genderFilter,
     statusFilter,
     occupancyFilter,
   ]);
@@ -178,6 +197,7 @@ export default function CellList() {
           buildingFilter,
           blockFilter,
           classFilter,
+          genderFilter,
           statusFilter,
           occupancyFilter,
           page: currentPage,
@@ -192,6 +212,7 @@ export default function CellList() {
     buildingFilter,
     blockFilter,
     classFilter,
+    genderFilter,
     statusFilter,
     occupancyFilter,
     currentPage,
@@ -209,6 +230,7 @@ export default function CellList() {
           buildingFilter,
           blockFilter,
           classFilter,
+          genderFilter,
           statusFilter,
           occupancyFilter,
           page: currentPage,
@@ -353,6 +375,20 @@ export default function CellList() {
 
         <select
           className="e-select"
+          aria-label="Filter by Gender"
+          value={genderFilter}
+          onChange={(e) => {
+            setGenderFilter(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="All">All Genders</option>
+          <option value="Male">Male</option>
+          <option value="Female">For Female</option>
+        </select>
+
+        <select
+          className="e-select"
           aria-label="Filter by Status"
           value={statusFilter}
           onChange={(e) => {
@@ -400,7 +436,15 @@ export default function CellList() {
             </tr>
           </thead>
           <tbody>
-            {paginated.length === 0 ? (
+            {loading && cells.length === 0 ? (
+              <TableSkeleton rows={8} cols={10} />
+            ) : error && cells.length === 0 ? (
+              <tr>
+                <td colSpan={10} style={{ textAlign: "center", padding: "32px", color: "#B3261E" }}>
+                  {error}
+                </td>
+              </tr>
+            ) : paginated.length === 0 ? (
               <tr>
                 <td colSpan={10} style={{ textAlign: "center", padding: "32px" }}>
                   No cells match your current search or filters.
@@ -435,7 +479,10 @@ export default function CellList() {
                     </td>
                     <td style={{ fontWeight: 600 }}>{c.displayId || c.id}</td>
                     <td>
-                      <div style={{ fontWeight: 500 }}>{c.name}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 500 }}>{c.name}</span>
+                        {renderCellGenderBadge(c.gender)}
+                      </div>
                       {c.isSingleCell && (
                         <span className="e-soft" style={{ fontSize: "12px" }}>
                           Single Cell
@@ -586,13 +633,14 @@ export default function CellList() {
               </div>
 
               <div style={{ flex: 1 }}>
-                <div style={{ marginBottom: "6px" }}>
+                <div style={{ marginBottom: "6px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
                   <span className={statusBadgeClass(quickCell.status)}>
                     {quickCell.status}
-                  </span>{" "}
+                  </span>
                   <span className={classBadgeClass(quickCell.classification)}>
                     {quickCell.classification} Security
                   </span>
+                  {renderCellGenderBadge(quickCell.gender)}
                 </div>
                 <div style={{ fontSize: "14px" }}>
                   <strong>

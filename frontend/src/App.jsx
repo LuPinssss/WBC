@@ -8,6 +8,7 @@ import ThemeToggle from "./components/ThemeToggle";
 import useAuthMode from "./hooks/useAuthMode";
 import useTheme from "./hooks/useTheme";
 import { getAuthSession, setAuthSession } from "./api/client";
+import { isTokenExpired } from "./services/wbcApi";
 import VisitorApp from "./visitor/VisitorApp";
 
 const AdminApp = lazy(() => import("./AdminApp.jsx"));
@@ -92,9 +93,17 @@ export default function App() {
   const isAdminHash = hash === "#/admin";
   const isSuperAdminHash = hash === "#/superadmin";
 
-  // 1. Employee portal
+  // 1. Employee portal (protected: requires valid non-visitor token)
   if (isEmployeePath) {
-    if (authUser?.token && role === "visitor") {
+    const hasValidEmployeeSession =
+      Boolean(authUser?.token) &&
+      !isTokenExpired(authUser.token) &&
+      role !== "visitor";
+
+    if (!hasValidEmployeeSession) {
+      if (authUser?.token && isTokenExpired(authUser.token)) {
+        setAuthSession(null);
+      }
       window.history.replaceState({}, "", "/");
     } else {
       return (

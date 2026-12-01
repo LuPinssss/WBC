@@ -778,6 +778,18 @@
   color: #b71c1c;
 }
 
+.sa-badge-for-female {
+  background: #fce4ec;
+  color: #ad1457;
+  border: 1px solid rgba(173, 20, 87, 0.25);
+}
+
+.sa-badge-male {
+  background: #e3f2fd;
+  color: #1565c0;
+  border: 1px solid rgba(21, 101, 192, 0.22);
+}
+
 .sa-chip {
   font-size: 0.69rem;
   font-weight: 600;

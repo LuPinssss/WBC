@@ -3,11 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Eye, EyeOff, Pencil, User } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
 import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
+import { DetailSkeleton } from "../../components/Skeleton";
 
 export default function VisitorDetails() {
   const { id } = useParams();
   const numId = Number(id);
-  const { visitors, appointments, loading, revealVerificationId } = useVisitors();
+  const { visitors, appointments, loading, error, revealVerificationId } = useVisitors();
   const { prisoners } = usePrisoners();
 
   const [revealed, setRevealed] = useState(null); // { type, number }
@@ -53,9 +54,16 @@ export default function VisitorDetails() {
       : visitor?.verificationStatus || "Pending";
 
   if (loading && !visitor) {
+    return <DetailSkeleton rowsPerCard={4} />;
+  }
+
+  if (error && !visitor) {
     return (
       <div className="e-page">
-        <p className="e-soft">Loading visitor details...</p>
+        <Link to="/employee/visitors" className="e-back-link">
+          <ArrowLeft size={15} /> Back to Visitor Management
+        </Link>
+        <div className="e-alert-box is-danger">{error}</div>
       </div>
     );
   }

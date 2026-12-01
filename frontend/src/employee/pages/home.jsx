@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, Wrench, X } from "lucide-react";
 import { usePrisoners } from "../data/PrisonerContext";
 import { useVisitations } from "../data/VisitationContext";
+import { SkeletonBlock, StatCardsSkeleton } from "../components/Skeleton";
 
 // First 3 are always shown. The rest appear after "Show all quick options".
 const QUICK_OPTIONS = [
@@ -102,8 +103,22 @@ export default function Home() {
     restrictions,
     activityLog,
     pendingApprovals = 0,
+    loading: prisonersLoading,
+    error: prisonersError,
   } = usePrisoners();
-  const { pendingAppointments = [], upcomingAppointments = [] } = useVisitations();
+  const {
+    pendingAppointments = [],
+    upcomingAppointments = [],
+    loading: visitationsLoading,
+  } = useVisitations();
+  const isPrisonersInitialLoading = Boolean(
+    prisonersLoading && prisoners.length === 0 && cells.length === 0
+  );
+  const isVisitationsInitialLoading = Boolean(
+    visitationsLoading &&
+      pendingAppointments.length === 0 &&
+      upcomingAppointments.length === 0
+  );
 
   const [activeModal, setActiveModal] = useState(null); // "unassigned" | "available" | "activity" | "attention" | "pending-visits"
   const [showAllQuick, setShowAllQuick] = useState(false);
@@ -330,10 +345,22 @@ export default function Home() {
         <p>{today}</p>
       </header>
 
+      {prisonersError && (
+        <div className="e-alert-box is-danger" role="alert">
+          {prisonersError}
+        </div>
+      )}
+
       {/* Needs attention */}
       <section className="e-attention" aria-labelledby="attention-title">
         <h2 id="attention-title">Needs attention</h2>
-        {attention.length === 0 ? (
+        {isPrisonersInitialLoading ? (
+          <div className="e-attention-list">
+            <div className="e-card" style={{ padding: "12px" }}>
+              <SkeletonBlock width="70%" height="14px" />
+            </div>
+          </div>
+        ) : attention.length === 0 ? (
           <p className="e-empty">Nothing needs attention right now.</p>
         ) : attention.length === 1 ? (
           <ul className="e-attention-list">
@@ -366,8 +393,20 @@ export default function Home() {
 
       {/* Summary cards */}
       <section className="e-summary" aria-label="Facility summary">
-        {summary.map((s) => {
-          const inner = (
+        {isPrisonersInitialLoading ? (
+          <StatCardsSkeleton count={4} />
+        ) : (
+          summary.map((s) => {
+          const isCardLoading = s.id === "visit-requests" && isVisitationsInitialLoading;
+          const inner = isCardLoading ? (
+            <>
+              <div className="e-stat-top">
+                <SkeletonBlock width="56px" height="28px" radius="8px" />
+              </div>
+              <SkeletonBlock width="70%" height="13px" style={{ marginTop: "8px" }} />
+              <SkeletonBlock width="50%" height="11px" style={{ marginTop: "6px" }} />
+            </>
+          ) : (
             <>
               <div className="e-stat-top">
                 <div className="e-stat-value">
@@ -394,7 +433,8 @@ export default function Home() {
               {inner}
             </button>
           );
-        })}
+        })
+        )}
       </section>
 
       <div className="e-home-grid">
@@ -490,7 +530,16 @@ export default function Home() {
           </ul>
 
           <h3>Upcoming appointments</h3>
-          {upcomingAppointments.length === 0 ? (
+          {isVisitationsInitialLoading ? (
+            <ul className="e-list" aria-hidden="true">
+              {[1, 2].map((n) => (
+                <li key={n} className="e-row">
+                  <SkeletonBlock width="58%" height="14px" />
+                  <SkeletonBlock width="24%" height="12px" />
+                </li>
+              ))}
+            </ul>
+          ) : upcomingAppointments.length === 0 ? (
             <p className="e-empty">No upcoming approved or checked-in appointments scheduled.</p>
           ) : (
             <ul className="e-list">

@@ -56,6 +56,27 @@ public class VisitorsController : ControllerBase
         return Ok(_mapper.Map<IEnumerable<VisitorResponseDto>>(visitors));
     }
 
+    // GET: api/Visitors/me
+    // Authenticated visitor's own profile and verification status.
+    [Authorize(Roles = "Visitor")]
+    [HttpGet("me")]
+    public async Task<ActionResult<VisitorResponseDto>> GetMyProfile()
+    {
+        var currentUserID = GetCurrentUserID();
+
+        if (currentUserID == null)
+            return Unauthorized();
+
+        var visitor = await _context.visitors
+            .AsNoTracking()
+            .FirstOrDefaultAsync(v => v.UserID == currentUserID.Value);
+
+        if (visitor == null)
+            return NotFound(new { message = "Visitor profile not found." });
+
+        return Ok(_mapper.Map<VisitorResponseDto>(visitor));
+    }
+
     // GET: api/Visitors/5
     // Staff can view any visitor; visitors can view only their own profile.
     [Authorize]
@@ -227,6 +248,57 @@ public class VisitorsController : ControllerBase
         {
             message = "Visitor information successfully updated."
         });
+    }
+
+    public sealed class UpdateVisitorVerificationDto
+    {
+        public string Status { get; set; } = string.Empty;
+    }
+
+    // PUT: api/Visitors/5/verification
+    // Staff/Admin updates a visitor's verification status (Pending, Verified, Rejected).
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
+    [HttpPut("{id}/verification")]
+    public async Task<ActionResult<VisitorResponseDto>> UpdateVisitorVerification(
+        int id,
+        UpdateVisitorVerificationDto dto)
+    {
+        var normalized = (dto.Status ?? string.Empty).Trim();
+        string? canonical = normalized.ToLowerInvariant() switch
+        {
+            "verified" => "Verified",
+            "pending" => "Pending",
+            "rejected" => "Rejected",
+            _ => null
+        };
+
+        if (canonical == null)
+        {
+            return BadRequest(new
+            {
+                message = "Verification status must be Pending, Verified, or Rejected."
+            });
+        }
+
+        var visitor = await _context.visitors
+            .FirstOrDefaultAsync(v => v.VisitorID == id);
+
+        if (visitor == null)
+            return NotFound(new { message = "Visitor not found." });
+
+        var oldStatus = visitor.VerificationStatus;
+        visitor.VerificationStatus = canonical;
+        await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            GetCurrentUserID(),
+            "VERIFY_VISITOR",
+            "Visitor",
+            visitor.VisitorID,
+            $"Updated visitor verification status from '{oldStatus}' to '{canonical}'."
+        );
+
+        return Ok(_mapper.Map<VisitorResponseDto>(visitor));
     }
 
     // DELETE: api/Visitors/5

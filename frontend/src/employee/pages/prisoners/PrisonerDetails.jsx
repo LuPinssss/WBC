@@ -9,6 +9,7 @@ import {
   Camera,
 } from "lucide-react";
 import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
+import { DetailSkeleton } from "../../components/Skeleton";
 
 const TABS = [
   { id: "profile", label: "Profile & Case" },
@@ -52,6 +53,7 @@ export default function PrisonerDetails() {
     cells,
     cellHistory,
     loading,
+    error,
     removePrisonerFromCell,
     getActiveRestrictionsForPrisoner,
   } = usePrisoners();
@@ -63,9 +65,16 @@ export default function PrisonerDetails() {
   );
 
   if (loading && !prisoner) {
+    return <DetailSkeleton tabs={4} rowsPerCard={6} />;
+  }
+
+  if (error && !prisoner) {
     return (
       <div className="e-page">
-        <p className="e-empty">Loading prisoner record...</p>
+        <Link to="/employee/prisoners" className="e-back-link">
+          <ArrowLeft size={16} /> Back to Prisoner List
+        </Link>
+        <div className="e-alert-box is-danger">{error}</div>
       </div>
     );
   }

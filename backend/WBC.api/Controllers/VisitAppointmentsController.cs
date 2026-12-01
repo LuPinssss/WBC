@@ -139,6 +139,25 @@ public class VisitAppointmentsController : ControllerBase
         return await query.AnyAsync();
     }
 
+    // Canonical slot window rules shared across Visitor Portal and Visitation Management.
+    private static readonly (string Id, TimeOnly Start, TimeOnly End, int MaxSlots)[] SlotWindows =
+    {
+        ("MORNING_1", new TimeOnly(8, 0), new TimeOnly(9, 30), 10),
+        ("MORNING_2", new TimeOnly(9, 45), new TimeOnly(11, 15), 10),
+        ("AFTERNOON_1", new TimeOnly(13, 0), new TimeOnly(14, 30), 6),
+        ("EVENING_1", new TimeOnly(15, 0), new TimeOnly(16, 30), 4),
+        ("NIGHT_1", new TimeOnly(17, 0), new TimeOnly(18, 30), 3),
+    };
+
+    private static (string Id, int MaxSlots) ResolveSlotWindow(TimeOnly startTime)
+    {
+        if (startTime < new TimeOnly(9, 30)) return ("MORNING_1", 10);
+        if (startTime < new TimeOnly(12, 0)) return ("MORNING_2", 10);
+        if (startTime < new TimeOnly(15, 0)) return ("AFTERNOON_1", 6);
+        if (startTime < new TimeOnly(17, 0)) return ("EVENING_1", 4);
+        return ("NIGHT_1", 3);
+    }
+
     // Generates the audit log JSON.
     private string CreateAuditDescription(
         object? oldValues,
@@ -164,6 +183,166 @@ public class VisitAppointmentsController : ControllerBase
         return Ok(
             _mapper.Map<IEnumerable<VisitAppointmentResponseDto>>(
                 appointments));
+    }
+
+    // GET: api/VisitAppointments/my
+    // Returns the logged-in visitor's own appointments with prisoner display info.
+    [Authorize(Roles = "Visitor")]
+    [HttpGet("my")]
+    public async Task<IActionResult> GetMyAppointments()
+    {
+        var userID = GetCurrentUserID();
+        if (userID == null)
+            return Unauthorized();
+
+        var visitor = await _context.visitors
+            .AsNoTracking()
+            .FirstOrDefaultAsync(v => v.UserID == userID.Value);
+
+        if (visitor == null)
+            return NotFound(new { message = "Visitor profile not found." });
+
+        var rows = await _context.visitappointments
+            .AsNoTracking()
+            .Where(a => a.VisitorID == visitor.VisitorID)
+            .Include(a => a.Prisoner)
+            .OrderByDescending(a => a.AppointmentDate)
+            .ThenByDescending(a => a.AppointmentID)
+            .ToListAsync();
+
+        var result = rows.Select(a =>
+        {
+            var idDigits = a.PrisonerID.ToString().PadLeft(2, '0');
+            var maskedSuffix = idDigits[^2..];
+            var admissionYear = a.Prisoner?.AdmissionDate.Year ?? DateTime.UtcNow.Year;
+            var prisonerName = a.Prisoner != null
+                ? $"{a.Prisoner.FirstName} {a.Prisoner.LastName}".Trim()
+                : $"Prisoner #{a.PrisonerID}";
+
+            return new
+            {
+                a.AppointmentID,
+                a.VisitorID,
+                a.PrisonerID,
+                PrisonerName = prisonerName,
+                MaskedPrisonerId = $"P-{admissionYear}-••••{maskedSuffix}",
+                a.AppointmentDate,
+                a.StartTime,
+                a.EndTime,
+                a.Purpose,
+                a.Status,
+                a.ApprovedByUserID,
+                a.ApprovedAt,
+                a.CheckInTime,
+                a.CheckOutTime,
+                a.CreatedAt
+            };
+        });
+
+        return Ok(result);
+    }
+
+    // GET: api/VisitAppointments/availability?date=2026-12-05
+    // Returns privacy-safe slot booking counts (no PII) for a given date or month.
+    [Authorize]
+    [HttpGet("availability")]
+    public async Task<IActionResult> GetSlotAvailability(
+        [FromQuery] string? date = null,
+        [FromQuery] string? month = null)
+    {
+        if (!string.IsNullOrWhiteSpace(date))
+        {
+            if (!DateOnly.TryParse(date.Trim(), out var parsedDate))
+            {
+                return BadRequest(new { message = "Invalid date format. Use YYYY-MM-DD." });
+            }
+
+            var dayAppointments = await _context.visitappointments
+                .AsNoTracking()
+                .Where(a =>
+                    a.AppointmentDate == parsedDate &&
+                    a.Status != "Cancelled" &&
+                    a.Status != "Rejected")
+                .Select(a => a.StartTime)
+                .ToListAsync();
+
+            var counts = dayAppointments
+                .GroupBy(st => ResolveSlotWindow(st).Id)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            var slots = SlotWindows.Select(w =>
+            {
+                var used = counts.GetValueOrDefault(w.Id, 0);
+                return new
+                {
+                    slotId = w.Id,
+                    startTime = w.Start.ToString("HH:mm:ss"),
+                    endTime = w.End.ToString("HH:mm:ss"),
+                    maxSlots = w.MaxSlots,
+                    used,
+                    remaining = Math.Max(0, w.MaxSlots - used)
+                };
+            });
+
+            return Ok(new
+            {
+                date = parsedDate.ToString("yyyy-MM-dd"),
+                slots
+            });
+        }
+
+        var nowPh = GetPhilippineTime();
+        var targetYear = nowPh.Year;
+        var targetMonth = nowPh.Month;
+
+        if (!string.IsNullOrWhiteSpace(month))
+        {
+            var parts = month.Trim().Split('-');
+            if (parts.Length != 2 ||
+                !int.TryParse(parts[0], out targetYear) ||
+                !int.TryParse(parts[1], out targetMonth) ||
+                targetMonth < 1 || targetMonth > 12)
+            {
+                return BadRequest(new { message = "Invalid month format. Use YYYY-MM." });
+            }
+        }
+
+        var firstDay = new DateOnly(targetYear, targetMonth, 1);
+        var lastDay = firstDay.AddMonths(1).AddDays(-1);
+
+        var monthRows = await _context.visitappointments
+            .AsNoTracking()
+            .Where(a =>
+                a.AppointmentDate >= firstDay &&
+                a.AppointmentDate <= lastDay &&
+                a.Status != "Cancelled" &&
+                a.Status != "Rejected")
+            .Select(a => new { a.AppointmentDate, a.StartTime })
+            .ToListAsync();
+
+        var totalDailyCap = SlotWindows.Sum(w => w.MaxSlots);
+        var days = monthRows
+            .GroupBy(r => r.AppointmentDate)
+            .Select(g =>
+            {
+                var byWindow = g
+                    .GroupBy(x => ResolveSlotWindow(x.StartTime).Id)
+                    .ToDictionary(wg => wg.Key, wg => wg.Count());
+                var isFull = SlotWindows.All(w => byWindow.GetValueOrDefault(w.Id, 0) >= w.MaxSlots);
+                return new
+                {
+                    date = g.Key.ToString("yyyy-MM-dd"),
+                    booked = g.Count(),
+                    totalCapacity = totalDailyCap,
+                    isFull
+                };
+            });
+
+        return Ok(new
+        {
+            month = $"{targetYear:D4}-{targetMonth:D2}",
+            days
+        });
     }
 
     // GET: api/VisitAppointments/{id}
@@ -277,6 +456,24 @@ public class VisitAppointmentsController : ControllerBase
             {
                 message =
                     "The visitor or prisoner already has an overlapping appointment."
+            });
+        }
+
+        var (windowId, windowCap) = ResolveSlotWindow(createDto.StartTime);
+        var activeStartsOnDate = await _context.visitappointments
+            .Where(a =>
+                a.AppointmentDate == createDto.AppointmentDate &&
+                a.Status != "Cancelled" &&
+                a.Status != "Rejected")
+            .Select(a => a.StartTime)
+            .ToListAsync();
+
+        var bookedInWindow = activeStartsOnDate.Count(st => ResolveSlotWindow(st).Id == windowId);
+        if (bookedInWindow >= windowCap)
+        {
+            return Conflict(new
+            {
+                message = "This time slot has reached its maximum booking capacity."
             });
         }
 

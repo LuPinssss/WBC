@@ -387,6 +387,23 @@ public class CellAssignmentsController : ControllerBase
                         message = "Cell has reached its maximum capacity."
                     }));
 
+            var designatedGender = CellEligibilityAndFallbackService.ParseCellGender(cell.CellType);
+            if (designatedGender != null &&
+                !string.Equals(
+                    CellEligibilityAndFallbackService.NormalizeGender(prisoner.Gender),
+                    CellEligibilityAndFallbackService.NormalizeGender(designatedGender),
+                    StringComparison.OrdinalIgnoreCase))
+                return await DenyAsync(
+                    transaction,
+                    userID,
+                    newAssignment.PrisonerID,
+                    newAssignment.CellID,
+                    $"Cell is designated for {designatedGender} prisoners.",
+                    Conflict(new
+                    {
+                        message = $"Cannot assign: cell is designated for {designatedGender} prisoners."
+                    }));
+
             var occupantGenders = await _context.prisoners
                 .AsNoTracking()
                 .Where(p => occupantIDs.Contains(p.PrisonerID))
@@ -671,6 +688,23 @@ public class CellAssignmentsController : ControllerBase
                     Conflict(new
                     {
                         message = "Target cell has reached its maximum capacity."
+                    }));
+
+            var targetDesignatedGender = CellEligibilityAndFallbackService.ParseCellGender(targetCell.CellType);
+            if (targetDesignatedGender != null &&
+                !string.Equals(
+                    CellEligibilityAndFallbackService.NormalizeGender(prisoner.Gender),
+                    CellEligibilityAndFallbackService.NormalizeGender(targetDesignatedGender),
+                    StringComparison.OrdinalIgnoreCase))
+                return await DenyAsync(
+                    transaction,
+                    actorUserID,
+                    transferDto.PrisonerID,
+                    transferDto.TargetCellID,
+                    $"Target cell is designated for {targetDesignatedGender} prisoners.",
+                    Conflict(new
+                    {
+                        message = $"Cannot transfer: target cell is designated for {targetDesignatedGender} prisoners."
                     }));
 
             var targetOccupantGenders = await _context.prisoners

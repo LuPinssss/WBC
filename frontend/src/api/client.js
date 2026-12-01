@@ -15,13 +15,18 @@ export function setAuthSession(session) {
 
 export async function apiRequest(path, options = {}) {
   const session = getAuthSession();
+  const normalizedBase = BASE_URL.replace(/\/+$/, "");
+  const normalizedPath =
+    normalizedBase.toLowerCase().endsWith("/api") && path.toLowerCase().startsWith("/api/")
+      ? path.slice(4)
+      : path;
   const headers = {
     "Content-Type": "application/json",
     ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
     ...options.headers,
   };
 
-  const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
+  const res = await fetch(`${normalizedBase}${normalizedPath}`, { ...options, headers });
   const text = await res.text();
   let data = null;
   try {

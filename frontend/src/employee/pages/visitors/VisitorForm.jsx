@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
+import { FormSkeleton } from "../../components/Skeleton";
 
 export default function VisitorForm() {
   const { id } = useParams();
   const numId = Number(id);
   const navigate = useNavigate();
-  const { visitors, loading, updateVisitor } = useVisitors();
+  const { visitors, loading, error: visitorsError, updateVisitor } = useVisitors();
 
   const existing = visitors.find((v) => Number(v.visitorID) === numId);
 
@@ -47,9 +48,16 @@ export default function VisitorForm() {
   }
 
   if (loading && !existing) {
+    return <FormSkeleton cards={1} fieldsPerCard={4} />;
+  }
+
+  if (visitorsError && !existing) {
     return (
       <div className="e-page">
-        <p className="e-soft">Loading visitor...</p>
+        <Link to="/employee/visitors" className="e-back-link">
+          <ArrowLeft size={15} /> Back to Visitor Management
+        </Link>
+        <div className="e-alert-box is-danger">{visitorsError}</div>
       </div>
     );
   }

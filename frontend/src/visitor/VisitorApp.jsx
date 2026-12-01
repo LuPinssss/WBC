@@ -1,17 +1,17 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { apiRequest } from "../api/client";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { apiRequest, getAuthSession, setAuthSession } from "../api/client";
+import {
+  MAX_VISITORS_PER_BOOKING,
+  VISITATION_SLOT_WINDOWS,
+  formatSlotTimeLabel,
+  getPhilippineDateIso,
+  getPhilippineMinutesNow,
+  parseTimeToMinutes,
+  parseVisitorCountFromPurpose,
+} from "../constants/visitationSlots";
 import "./visitor.css";
 
 const RELATIONSHIPS = ["Spouse", "Parent", "Child", "Sibling", "Friend", "Lawyer", "Other"];
-
-const MAX_SLOT_CAPACITY = 10;
-
-const BASE_TIME_SLOTS = [
-  { id: "slot-1", label: "9:00 – 10:00 AM", startTime: "09:00:00", endTime: "10:00:00", capacity: MAX_SLOT_CAPACITY },
-  { id: "slot-2", label: "10:30 – 11:30 AM", startTime: "10:30:00", endTime: "11:30:00", capacity: MAX_SLOT_CAPACITY },
-  { id: "slot-3", label: "1:00 – 2:00 PM", startTime: "13:00:00", endTime: "14:00:00", capacity: MAX_SLOT_CAPACITY },
-  { id: "slot-4", label: "2:30 – 3:30 PM", startTime: "14:30:00", endTime: "15:30:00", capacity: MAX_SLOT_CAPACITY },
-];
 
 const STORAGE_KEY_PREFIX = "wbc_visitor_appointments_";
 
@@ -72,7 +72,12 @@ export default function VisitorApp({ currentUser, onLogout }) {
     verificationStatus: currentUser?.verificationStatus ?? currentUser?.VerificationStatus ?? "Pending",
   });
   const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSynced, setProfileSynced] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const visitorIdRef = useRef(profile.visitorID);
+  useEffect(() => {
+    visitorIdRef.current = profile.visitorID;
+  }, [profile.visitorID]);
 
   const primaryFullName =
     `${profile.firstName} ${profile.lastName}`.trim() ||
@@ -105,33 +110,36 @@ export default function VisitorApp({ currentUser, onLogout }) {
   const [searchInmateId, setSearchInmateId] = useState("");
   const [searchDob, setSearchDob] = useState("");
   const [prisoner, setPrisoner] = useState(null); // { id, name, maskedId }
+  const [verifyingPrisoner, setVerifyingPrisoner] = useState(false);
+  const [prisonerVerifyError, setPrisonerVerifyError] = useState("");
   const [relationship, setRelationship] = useState("");
 
   // Step 2: Calendar Date, Time & Visitor Count
-  const now = new Date();
+  const todayIso = getPhilippineDateIso();
+  const [todayYear, todayMonth] = todayIso.split("-").map(Number);
   const [calendarMonth, setCalendarMonth] = useState({
-    year: now.getFullYear(),
-    month: now.getMonth(),
+    year: todayYear,
+    month: todayMonth - 1,
   });
   const [selectedDateKey, setSelectedDateKey] = useState("");
   const [selectedSlotId, setSelectedSlotId] = useState("");
   const [visitorCount, setVisitorCount] = useState(1);
+  const [dayAvailability, setDayAvailability] = useState({});
+  const [monthFullDays, setMonthFullDays] = useState({});
+  const [availabilityLoading, setAvailabilityLoading] = useState(false);
 
   // Step 3: Additional Visitors & Notes
   const [additionalVisitors, setAdditionalVisitors] = useState([emptyVisitor(), emptyVisitor()]);
   const [notes, setNotes] = useState("");
   const [declarationAccepted, setDeclarationAccepted] = useState(false);
 
-  // Step 4 & Requests History
-  const [submittedRequests, setSubmittedRequests] = useState(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "[]");
-      return Array.isArray(saved) ? saved : [];
-    } catch {
-      return [];
-    }
-  });
+  // Step 4 & Requests History (synced from backend GET /VisitAppointments/my)
+  const [submittedRequests, setSubmittedRequests] = useState([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsError, setRequestsError] = useState("");
   const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [submitError, setSubmitError] = useState("");
+  const [profileError, setProfileError] = useState("");
   const [latestConfirmation, setLatestConfirmation] = useState(null);
   const [toast, setToast] = useState("");
 
@@ -142,74 +150,177 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(submittedRequests));
+      localStorage.removeItem(storageKey);
     } catch {
       // Ignore storage errors
     }
-  }, [storageKey, submittedRequests]);
+  }, [storageKey]);
 
   const loadVisitorProfile = useCallback(async () => {
-    if (!userId && !profile.visitorID) return;
     setProfileLoading(true);
+    setProfileError("");
     try {
-      if (profile.visitorID) {
-        const { data } = await apiRequest(`/api/Visitors/${profile.visitorID}`);
-        if (data && typeof data === "object") {
-          setProfile((prev) => ({
-            ...prev,
-            visitorID: data.visitorID ?? data.VisitorID ?? prev.visitorID,
-            userID: data.userID ?? data.UserID ?? prev.userID,
-            firstName: data.firstName ?? data.FirstName ?? prev.firstName,
-            lastName: data.lastName ?? data.LastName ?? prev.lastName,
-            contactNumber: data.contactNumber ?? data.ContactNumber ?? prev.contactNumber,
-            relationshipToPrisoner:
-              data.relationshipToPrisoner ?? data.RelationshipToPrisoner ?? prev.relationshipToPrisoner,
-            validIDType: data.validIDType ?? data.ValidIDType ?? prev.validIDType,
-            verificationStatus:
-              data.verificationStatus ?? data.VerificationStatus ?? prev.verificationStatus,
-          }));
+      const { data } = await apiRequest("/Visitors/me");
+      if (data && typeof data === "object") {
+        const nextVisitorId = data.visitorID ?? data.VisitorID ?? null;
+        const nextUserId = data.userID ?? data.UserID ?? userId;
+        const nextFirst = data.firstName ?? data.FirstName ?? "";
+        const nextLast = data.lastName ?? data.LastName ?? "";
+        const nextContact = data.contactNumber ?? data.ContactNumber ?? "";
+        const nextRel = data.relationshipToPrisoner ?? data.RelationshipToPrisoner ?? "";
+        const nextIdType = data.validIDType ?? data.ValidIDType ?? "";
+        const nextVerStatus = data.verificationStatus ?? data.VerificationStatus ?? "Pending";
+
+        setProfile((prev) => ({
+          ...prev,
+          visitorID: nextVisitorId ?? prev.visitorID,
+          userID: nextUserId ?? prev.userID,
+          firstName: nextFirst || prev.firstName,
+          lastName: nextLast || prev.lastName,
+          contactNumber: nextContact || prev.contactNumber,
+          relationshipToPrisoner: nextRel ?? prev.relationshipToPrisoner,
+          validIDType: nextIdType ?? prev.validIDType,
+          verificationStatus: nextVerStatus,
+        }));
+
+        const session = getAuthSession();
+        if (session && session.token) {
+          setAuthSession({
+            ...session,
+            visitorID: nextVisitorId ?? session.visitorID,
+            firstName: nextFirst || session.firstName,
+            lastName: nextLast || session.lastName,
+            fullName: `${nextFirst} ${nextLast}`.trim() || session.fullName,
+            contactNumber: nextContact || session.contactNumber,
+            verificationStatus: nextVerStatus,
+          });
         }
       }
-    } catch {
-      // Keep session profile if endpoint requires staff list or fails
+    } catch (err) {
+      if (!visitorIdRef.current) {
+        setProfileError(err?.message || "Could not load your visitor profile from the server.");
+      }
     } finally {
+      setProfileSynced(true);
       setProfileLoading(false);
     }
-  }, [profile.visitorID, userId]);
+  }, [userId]);
+
+  const formatDisplayDate = useCallback((dateKey, includeYear = true) => {
+    if (!dateKey) return "Not selected";
+    const [y, m, d] = String(dateKey).slice(0, 10).split("-").map(Number);
+    if (!y || !m || !d) return String(dateKey);
+    const dateObj = new Date(y, m - 1, d);
+    return dateObj.toLocaleDateString("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      ...(includeYear ? { year: "numeric" } : {}),
+    });
+  }, []);
+
+  const syncAppointmentStatuses = useCallback(async () => {
+    setRequestsLoading(true);
+    setRequestsError("");
+    try {
+      const { data } = await apiRequest("/VisitAppointments/my");
+      const rows = Array.isArray(data) ? data : [];
+      const mapped = rows.map((a) => {
+        const apptId = a.appointmentID ?? a.AppointmentID;
+        const pId = a.prisonerID ?? a.PrisonerID;
+        const dateKey = String(a.appointmentDate ?? a.AppointmentDate ?? "").slice(0, 10);
+        const startTime = a.startTime ?? a.StartTime ?? "";
+        const endTime = a.endTime ?? a.EndTime ?? "";
+        const purpose = a.purpose ?? a.Purpose ?? "";
+        return {
+          ref: `WBC-${apptId}`,
+          appointmentID: apptId,
+          prisonerID: pId,
+          prisonerName: a.prisonerName ?? a.PrisonerName ?? `Prisoner #${pId}`,
+          maskedId: a.maskedPrisonerId ?? a.MaskedPrisonerId ?? `P-${String(pId).padStart(4, "0")}`,
+          dateKey,
+          date: formatDisplayDate(dateKey, true),
+          time: formatSlotTimeLabel(startTime, endTime),
+          startTime,
+          endTime,
+          visitors: parseVisitorCountFromPurpose(purpose) || 1,
+          purpose,
+          status: a.status ?? a.Status ?? "Pending",
+          createdAt: a.createdAt ?? a.CreatedAt ?? "",
+        };
+      });
+      setSubmittedRequests(mapped);
+    } catch (err) {
+      setRequestsError(err?.message || "Could not load your visit appointments.");
+    } finally {
+      setRequestsLoading(false);
+    }
+  }, [formatDisplayDate]);
+
+  const loadMonthAvailability = useCallback(async (year, monthIndex) => {
+    const monthParam = `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+    try {
+      const { data } = await apiRequest(`/VisitAppointments/availability?month=${monthParam}`);
+      const fullMap = {};
+      (data?.days || []).forEach((d) => {
+        if (d?.date && d.isFull) {
+          fullMap[d.date] = true;
+        }
+      });
+      setMonthFullDays((prev) => ({ ...prev, ...fullMap }));
+    } catch {
+      // Keep calendar usable if availability check fails
+    }
+  }, []);
+
+  const loadDayAvailability = useCallback(async (dateKey) => {
+    if (!dateKey) return;
+    setAvailabilityLoading(true);
+    try {
+      const { data } = await apiRequest(`/VisitAppointments/availability?date=${dateKey}`);
+      const slotMap = {};
+      (data?.slots || []).forEach((s) => {
+        slotMap[s.slotId] = s;
+      });
+      setDayAvailability((prev) => ({ ...prev, [dateKey]: slotMap }));
+    } catch {
+      // Fallback to default capacities if endpoint fails
+    } finally {
+      setAvailabilityLoading(false);
+    }
+  }, []);
+
+  const hasMountedRef = useRef(false);
 
   useEffect(() => {
     loadVisitorProfile();
-  }, [loadVisitorProfile]);
-
-  const syncAppointmentStatuses = useCallback(async () => {
-    if (!submittedRequests.length) return;
-    const updated = await Promise.all(
-      submittedRequests.map(async (item) => {
-        if (!item.appointmentID) return item;
-        try {
-          const { data } = await apiRequest(`/api/VisitAppointments/${item.appointmentID}`);
-          if (data && typeof data === "object") {
-            return {
-              ...item,
-              status: data.status ?? data.Status ?? item.status,
-              dateKey: data.appointmentDate ?? data.AppointmentDate ?? item.dateKey,
-              purpose: data.purpose ?? data.Purpose ?? item.purpose,
-            };
-          }
-        } catch {
-          // Keep existing item on transient error
-        }
-        return item;
-      })
-    );
-    setSubmittedRequests(updated);
-  }, [submittedRequests]);
+    syncAppointmentStatuses();
+  }, [loadVisitorProfile, syncAppointmentStatuses]);
 
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      return;
+    }
+    if (currentView === "home" || currentView === "profile" || currentView === "booking") {
+      loadVisitorProfile();
+    }
     if (currentView === "requests" || currentView === "home") {
       syncAppointmentStatuses();
     }
-  }, [currentView]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentView, loadVisitorProfile, syncAppointmentStatuses]);
+
+  useEffect(() => {
+    if (currentView === "booking" && currentStep === 2) {
+      loadMonthAvailability(calendarMonth.year, calendarMonth.month);
+    }
+  }, [currentView, currentStep, calendarMonth.year, calendarMonth.month, loadMonthAvailability]);
+
+  useEffect(() => {
+    if (currentView === "booking" && currentStep === 2 && selectedDateKey) {
+      loadDayAvailability(selectedDateKey);
+    }
+  }, [currentView, currentStep, selectedDateKey, loadDayAvailability]);
 
   // Calendar Helpers
   const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
@@ -230,18 +341,6 @@ export default function VisitorApp({ currentUser, onLogout }) {
     return `${calendarMonth.year}-${m}-${d}`;
   };
 
-  const formatDisplayDate = (dateKey, includeYear = true) => {
-    if (!dateKey) return "Not selected";
-    const [y, m, d] = dateKey.split("-").map(Number);
-    const dateObj = new Date(y, m - 1, d);
-    return dateObj.toLocaleDateString("en-GB", {
-      weekday: "short",
-      day: "numeric",
-      month: "short",
-      ...(includeYear ? { year: "numeric" } : {}),
-    });
-  };
-
   const changeMonth = (delta) => {
     setCalendarMonth((prev) => {
       const next = new Date(prev.year, prev.month + delta, 1);
@@ -250,65 +349,111 @@ export default function VisitorApp({ currentUser, onLogout }) {
   };
 
   const getSlotsForDate = (dateKey) => {
-    return BASE_TIME_SLOTS.map((slot) => {
-      const bookedCount = dateKey
-        ? submittedRequests
-            .filter(
-              (req) =>
-                req.dateKey === dateKey &&
-                req.time === slot.label &&
-                req.status !== "Cancelled" &&
-                req.status !== "Rejected"
-            )
-            .reduce((sum, req) => sum + (Number(req.visitors) || 0), 0)
-        : 0;
-      const remaining = Math.max(0, slot.capacity - bookedCount);
-      return { ...slot, remaining };
+    const backendMap = dateKey ? dayAvailability[dateKey] : null;
+    const isToday = dateKey === todayIso;
+    const nowMinutes = getPhilippineMinutesNow();
+
+    return VISITATION_SLOT_WINDOWS.map((slot) => {
+      const backendSlot = backendMap?.[slot.id];
+      const used = backendSlot ? Number(backendSlot.used) || 0 : 0;
+      const startMinutes = parseTimeToMinutes(slot.startTime);
+      const isPastSlot = Boolean(isToday && startMinutes !== null && startMinutes <= nowMinutes);
+      const remaining = isPastSlot ? 0 : Math.max(0, slot.maxSlots - used);
+      return {
+        ...slot,
+        label: slot.shortLabel,
+        capacity: slot.maxSlots,
+        used,
+        remaining,
+        isPastSlot,
+      };
     });
   };
 
   const getDateStatus = (dateKey) => {
-    const slots = getSlotsForDate(dateKey);
-    const hasAnyFreeSlot = slots.some((s) => s.remaining > 0);
-    return hasAnyFreeSlot ? "available" : "full";
+    if (dateKey < todayIso) return "past";
+    if (monthFullDays[dateKey]) return "full";
+    if (dayAvailability[dateKey]) {
+      const slots = getSlotsForDate(dateKey);
+      return slots.some((s) => s.remaining > 0) ? "available" : "full";
+    }
+    if (dateKey === todayIso) {
+      const slots = getSlotsForDate(dateKey);
+      return slots.some((s) => !s.isPastSlot) ? "available" : "full";
+    }
+    return "available";
   };
 
   const activeDateSlots = getSlotsForDate(selectedDateKey);
   const selectedSlot = activeDateSlots.find((s) => s.id === selectedSlotId) || null;
 
+  const isVerified =
+    String(profile.verificationStatus || "").trim().toLowerCase() === "verified";
   const pendingCount = submittedRequests.filter((r) => r.status === "Pending").length;
   const approvedVisit = submittedRequests.find((r) => r.status === "Approved") || null;
 
-  // Step 1 Handler
-  const handleVerifyPrisoner = (e) => {
+  // Step 1 Handler (real backend verification against Active prisoners)
+  const handleVerifyPrisoner = async (e) => {
     e.preventDefault();
+    setPrisonerVerifyError("");
+    setPrisoner(null);
+
     if (!searchName.trim()) {
-      showToast("Please enter the prisoner’s full name.");
+      const msg = "Please enter the prisoner’s full name.";
+      setPrisonerVerifyError(msg);
+      showToast(msg);
       return;
     }
     if (verifyMode === "id" && !searchInmateId.trim()) {
-      showToast("Please enter the inmate number to verify.");
+      const msg = "Please enter the inmate number to verify.";
+      setPrisonerVerifyError(msg);
+      showToast(msg);
       return;
     }
     if (verifyMode === "dob" && !searchDob) {
-      showToast("Please enter the prisoner’s date of birth.");
+      const msg = "Please enter the prisoner’s date of birth.";
+      setPrisonerVerifyError(msg);
+      showToast(msg);
       return;
     }
 
-    const cleanId = searchInmateId.trim();
-    const numericId = Number(cleanId.replace(/\D+/g, ""));
-    const suffix = cleanId.length >= 2 ? cleanId.slice(-2) : "••";
-    setPrisoner({
-      id: Number.isFinite(numericId) && numericId > 0 ? numericId : 1,
-      name: searchName.trim(),
-      maskedId: verifyMode === "id" ? `PR-••••${suffix}` : "DOB Verified",
-    });
-    showToast("Prisoner record verified.");
+    setVerifyingPrisoner(true);
+    try {
+      const { data } = await apiRequest("/Prisoners/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          FullName: searchName.trim(),
+          InmateNumber: verifyMode === "id" ? searchInmateId.trim() : null,
+          DateOfBirth: verifyMode === "dob" ? searchDob : null,
+        }),
+      });
+
+      if (!data?.prisonerID && !data?.PrisonerID) {
+        throw new Error("No matching Active prisoner was found.");
+      }
+
+      const matchedId = data.prisonerID ?? data.PrisonerID;
+      setPrisoner({
+        id: matchedId,
+        name: data.fullName ?? data.FullName ?? searchName.trim(),
+        maskedId: data.maskedId ?? data.MaskedId ?? `P-${String(matchedId).padStart(4, "0")}`,
+      });
+      showToast("Active prisoner record verified.");
+    } catch (err) {
+      const msg =
+        err?.message ||
+        "No matching Active prisoner was found. Please check the full name and inmate number or date of birth.";
+      setPrisoner(null);
+      setPrisonerVerifyError(msg);
+      showToast(msg);
+    } finally {
+      setVerifyingPrisoner(false);
+    }
   };
 
   const goToStep2 = () => {
     if (!prisoner) {
-      showToast("Please search and verify a prisoner first.");
+      showToast("Please search and verify an Active prisoner first.");
       return;
     }
     if (!relationship) {
@@ -320,19 +465,16 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
   // Step 2 Handlers
   const handleSelectSlot = (slot) => {
-    if (slot.remaining === 0) return;
+    if (slot.remaining === 0 || slot.isPastSlot) return;
     setSelectedSlotId(slot.id);
-    if (visitorCount > slot.remaining) {
-      setVisitorCount(slot.remaining);
-      showToast(`Visitor count adjusted to ${slot.remaining} to match remaining slot capacity.`);
-    }
   };
 
   const handleVisitorCountChange = (delta) => {
-    const maxAllowed = Math.min(3, selectedSlot ? selectedSlot.remaining : 3);
     const next = visitorCount + delta;
-    if (next < 1 || next > maxAllowed) {
-      if (next > maxAllowed) showToast(`Maximum ${maxAllowed} visitors allowed for this slot.`);
+    if (next < 1 || next > MAX_VISITORS_PER_BOOKING) {
+      if (next > MAX_VISITORS_PER_BOOKING) {
+        showToast(`Maximum ${MAX_VISITORS_PER_BOOKING} visitors allowed per booking.`);
+      }
       return;
     }
     setVisitorCount(next);
@@ -343,7 +485,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
       showToast("Please select an available date on the calendar.");
       return;
     }
-    if (!selectedSlot) {
+    if (!selectedSlot || selectedSlot.remaining === 0 || selectedSlot.isPastSlot) {
       showToast("Please select an available time slot.");
       return;
     }
@@ -387,23 +529,23 @@ export default function VisitorApp({ currentUser, onLogout }) {
       return;
     }
 
+    setSubmitError("");
     setCurrentStep(4);
   };
 
-  // Step 4 Submit (calls POST /api/VisitAppointments and saves local request history)
+  // Step 4 Submit (strictly persists via POST /api/VisitAppointments; never fakes success on error)
   const handleSubmitRequest = async () => {
     if (!prisoner || !selectedDateKey || !selectedSlot) return;
     setSubmittingRequest(true);
+    setSubmitError("");
 
-    const purposeText =
-      notes.trim() ||
-      `${relationship} visit (${visitorCount} visitor${visitorCount > 1 ? "s" : ""})`;
-
-    let createdId = null;
-    let backendStatus = "Pending";
+    const partyTag = `(${visitorCount} visitor${visitorCount > 1 ? "s" : ""})`;
+    const purposeText = notes.trim()
+      ? `${relationship} visit ${partyTag} — ${notes.trim()}`
+      : `${relationship} visit ${partyTag}`;
 
     try {
-      const { data } = await apiRequest("/api/VisitAppointments", {
+      const { data } = await apiRequest("/VisitAppointments", {
         method: "POST",
         body: JSON.stringify({
           PrisonerID: prisoner.id,
@@ -413,55 +555,57 @@ export default function VisitorApp({ currentUser, onLogout }) {
           Purpose: purposeText.slice(0, 255),
         }),
       });
-      if (data && typeof data === "object") {
-        createdId = data.appointmentID ?? data.AppointmentID ?? null;
-        backendStatus = data.status ?? data.Status ?? "Pending";
-      }
+
+      const createdId = data?.appointmentID ?? data?.AppointmentID ?? null;
+      const backendStatus = data?.status ?? data?.Status ?? "Pending";
+
+      const newReq = {
+        ref: createdId ? `WBC-${createdId}` : "WBC-SUBMITTED",
+        appointmentID: createdId,
+        prisonerID: prisoner.id,
+        prisonerName: prisoner.name,
+        maskedId: prisoner.maskedId,
+        relationship,
+        dateKey: selectedDateKey,
+        date: formatDisplayDate(selectedDateKey, true),
+        time: selectedSlot.label,
+        startTime: selectedSlot.startTime,
+        endTime: selectedSlot.endTime,
+        visitors: visitorCount,
+        purpose: purposeText,
+        status: backendStatus,
+      };
+
+      await Promise.all([
+        syncAppointmentStatuses(),
+        loadDayAvailability(selectedDateKey),
+        loadMonthAvailability(calendarMonth.year, calendarMonth.month),
+      ]);
+
+      setLatestConfirmation(newReq);
+      setCurrentView("confirmation");
+      showToast(`Visit request ${newReq.ref} submitted.`);
     } catch (err) {
-      showToast(err?.message || "Saved locally; check visitor verification status for backend booking.");
+      const msg =
+        err?.message ||
+        "Unable to submit visit request. Please ensure your visitor account is verified by staff/admin.";
+      setSubmitError(msg);
+      showToast(msg);
     } finally {
       setSubmittingRequest(false);
     }
-
-    const refNum = createdId
-      ? `WBC-${createdId}`
-      : `WBC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const newReq = {
-      ref: refNum,
-      appointmentID: createdId,
-      prisonerID: prisoner.id,
-      prisonerName: prisoner.name,
-      maskedId: prisoner.maskedId,
-      relationship,
-      dateKey: selectedDateKey,
-      date: formatDisplayDate(selectedDateKey, true),
-      time: selectedSlot.label,
-      visitors: visitorCount,
-      purpose: purposeText,
-      status: backendStatus,
-      submittedAt: new Date().toLocaleDateString("en-GB", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      }),
-    };
-
-    setSubmittedRequests((prev) => [newReq, ...prev]);
-    setLatestConfirmation(newReq);
-    setCurrentView("confirmation");
   };
 
   const handleCancelAppointment = async (reqItem) => {
+    if (!reqItem?.appointmentID) return;
     try {
-      if (reqItem.appointmentID) {
-        await apiRequest(`/api/VisitAppointments/${reqItem.appointmentID}`, {
-          method: "DELETE",
-        });
-      }
-      setSubmittedRequests((prev) =>
-        prev.map((r) => (r.ref === reqItem.ref ? { ...r, status: "Cancelled" } : r))
-      );
+      await apiRequest(`/VisitAppointments/${reqItem.appointmentID}`, {
+        method: "DELETE",
+      });
+      await Promise.all([
+        syncAppointmentStatuses(),
+        reqItem.dateKey ? loadDayAvailability(reqItem.dateKey) : Promise.resolve(),
+      ]);
       showToast(`Request ${reqItem.ref} cancelled.`);
     } catch (err) {
       showToast(err?.message || "Unable to cancel appointment.");
@@ -470,12 +614,28 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
+    setProfileError("");
+
     if (!profile.firstName.trim() || !profile.lastName.trim() || !profile.contactNumber.trim()) {
-      showToast("First name, last name, and contact number are required.");
+      const msg = "First name, last name, and contact number are required.";
+      setProfileError(msg);
+      showToast(msg);
       return;
     }
+
+    const newIdNumber = profile.validIDNumber.trim();
+    const idType = profile.validIDType.trim();
+    if (newIdNumber && !idType) {
+      const msg = "Please enter an ID Type along with your New ID Number.";
+      setProfileError(msg);
+      showToast(msg);
+      return;
+    }
+
     if (!profile.visitorID) {
-      showToast("Visitor profile ID not found in session.");
+      const msg = "Visitor profile ID could not be loaded. Click Refresh status and try again.";
+      setProfileError(msg);
+      showToast(msg);
       return;
     }
 
@@ -488,21 +648,21 @@ export default function VisitorApp({ currentUser, onLogout }) {
         RelationshipToPrisoner: profile.relationshipToPrisoner
           ? profile.relationshipToPrisoner.trim()
           : null,
-        ValidIDType: profile.validIDType ? profile.validIDType.trim() : null,
-        ValidIDNumber: profile.validIDNumber ? profile.validIDNumber.trim() : null,
+        // Only send ValidIDType & ValidIDNumber together when replacing ID (backend resets status to Pending when changed).
+        ValidIDType: newIdNumber ? idType : null,
+        ValidIDNumber: newIdNumber || null,
       };
-      await apiRequest(`/api/Visitors/${profile.visitorID}`, {
+      await apiRequest(`/Visitors/${profile.visitorID}`, {
         method: "PUT",
         body: JSON.stringify(payload),
       });
-      if (payload.ValidIDType && payload.ValidIDNumber) {
-        setProfile((prev) => ({ ...prev, validIDNumber: "", verificationStatus: "Pending" }));
-      } else {
-        setProfile((prev) => ({ ...prev, validIDNumber: "" }));
-      }
+      setProfile((prev) => ({ ...prev, validIDNumber: "" }));
+      await loadVisitorProfile();
       showToast("Visitor profile updated.");
     } catch (err) {
-      showToast(err?.message || "Could not update visitor profile.");
+      const msg = err?.message || "Could not update visitor profile.";
+      setProfileError(msg);
+      showToast(msg);
     } finally {
       setProfileSaving(false);
     }
@@ -513,6 +673,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
     setSearchInmateId("");
     setSearchDob("");
     setPrisoner(null);
+    setPrisonerVerifyError("");
     setRelationship("");
     setSelectedDateKey("");
     setSelectedSlotId("");
@@ -520,6 +681,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
     setAdditionalVisitors([emptyVisitor(), emptyVisitor()]);
     setNotes("");
     setDeclarationAccepted(false);
+    setSubmitError("");
     setCurrentStep(1);
     setCurrentView("booking");
   };
@@ -607,6 +769,40 @@ export default function VisitorApp({ currentUser, onLogout }) {
         {/* HOME VIEW */}
         {currentView === "home" && (
           <div>
+            {!isVerified && (
+              <div className="vp-alert-gate" role="status">
+                <div>
+                  <strong style={{ display: "block", marginBottom: "0.2rem" }}>
+                    Account verification required ({profile.verificationStatus})
+                  </strong>
+                  <span>
+                    {String(profile.verificationStatus).toLowerCase() === "rejected"
+                      ? "Your visitor verification was not approved. Please review your Profile & Status and contact facility staff/admin to get verified before booking a visit."
+                      : "Your account is awaiting identity verification by facility staff/admin. You need to get verified first before you can book a visit."}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="vp-btn-secondary"
+                    style={{ padding: "0.45rem 0.9rem", fontSize: "0.75rem" }}
+                    onClick={loadVisitorProfile}
+                    disabled={profileLoading}
+                  >
+                    {profileLoading ? "Refreshing..." : "Refresh status"}
+                  </button>
+                  <button
+                    type="button"
+                    className="vp-btn-primary"
+                    style={{ padding: "0.45rem 0.9rem", fontSize: "0.75rem" }}
+                    onClick={() => setCurrentView("profile")}
+                  >
+                    Profile &amp; Status
+                  </button>
+                </div>
+              </div>
+            )}
+
             <section className="vp-card vp-home-hero">
               <div style={{ maxWidth: 620 }}>
                 <span className="vp-home-pill">
@@ -676,7 +872,13 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </div>
                 </div>
                 <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#2E2E2E" }}>
-                  {approvedVisit ? `${approvedVisit.date} · ${approvedVisit.time}` : "No scheduled visit"}
+                  {requestsLoading && submittedRequests.length === 0 ? (
+                    <span className="vp-skeleton" style={{ width: "160px", height: "20px" }} />
+                  ) : approvedVisit ? (
+                    `${approvedVisit.date} · ${approvedVisit.time}`
+                  ) : (
+                    "No scheduled visit"
+                  )}
                 </div>
                 <p style={{ fontSize: "0.75rem", color: "#757575", margin: "0.35rem 0 0" }}>
                   {approvedVisit
@@ -709,7 +911,11 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </div>
                 </div>
                 <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#2E2E2E" }}>
-                  {pendingCount} awaiting review
+                  {requestsLoading && submittedRequests.length === 0 ? (
+                    <span className="vp-skeleton" style={{ width: "120px", height: "20px" }} />
+                  ) : (
+                    `${pendingCount} awaiting review`
+                  )}
                 </div>
                 <p style={{ fontSize: "0.75rem", color: "#757575", margin: "0.35rem 0 0" }}>
                   Facility staff review submitted requests before confirming slots.
@@ -740,7 +946,11 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </div>
                 </div>
                 <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#2E2E2E" }}>
-                  {profile.verificationStatus}
+                  {profileLoading && !profileSynced ? (
+                    <span className="vp-skeleton" style={{ width: "100px", height: "20px" }} />
+                  ) : (
+                    profile.verificationStatus
+                  )}
                 </div>
                 <p style={{ fontSize: "0.75rem", color: "#757575", margin: "0.35rem 0 0" }}>
                   Verified ID is required by facility rules before booking appointments.
@@ -1025,6 +1235,40 @@ export default function VisitorApp({ currentUser, onLogout }) {
             </div>
 
             <div className="vp-grid-layout">
+              {profileLoading && !profileSynced ? (
+                <>
+                  <section className="vp-card" aria-hidden="true">
+                    <div className="vp-banner-tint" style={{ marginBottom: "1.25rem" }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                        <span className="vp-skeleton" style={{ width: "130px", height: "12px" }} />
+                        <span className="vp-skeleton" style={{ width: "190px", height: "18px" }} />
+                      </div>
+                      <span className="vp-skeleton" style={{ width: "86px", height: "24px", borderRadius: "999px" }} />
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
+                      {[1, 2, 3, 4].map((n) => (
+                        <div key={`sk-pf-${n}`} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                          <span className="vp-skeleton" style={{ width: "95px", height: "12px" }} />
+                          <span className="vp-skeleton" style={{ width: "100%", height: "38px" }} />
+                        </div>
+                      ))}
+                    </div>
+                    <span className="vp-skeleton" style={{ width: "100%", height: "86px" }} />
+                  </section>
+                  <aside>
+                    <div className="vp-card" aria-hidden="true">
+                      <span className="vp-skeleton" style={{ width: "140px", height: "18px", marginBottom: "1rem" }} />
+                      {[1, 2, 3, 4].map((n) => (
+                        <div key={`sk-ps-${n}`} className="vp-summary-row">
+                          <span className="vp-skeleton" style={{ width: "80px", height: "13px" }} />
+                          <span className="vp-skeleton" style={{ width: "110px", height: "13px" }} />
+                        </div>
+                      ))}
+                    </div>
+                  </aside>
+                </>
+              ) : (
+              <>
               <section className="vp-card">
                 <div className="vp-banner-tint">
                   <div>
@@ -1045,6 +1289,12 @@ export default function VisitorApp({ currentUser, onLogout }) {
                     {profile.verificationStatus}
                   </span>
                 </div>
+
+                {profileError && (
+                  <div className="vp-alert-error" role="alert">
+                    {profileError}
+                  </div>
+                )}
 
                 <form onSubmit={handleSaveProfile}>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
@@ -1166,6 +1416,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </div>
                 </div>
               </aside>
+              </>
+              )}
             </div>
           </div>
         )}
@@ -1175,6 +1427,40 @@ export default function VisitorApp({ currentUser, onLogout }) {
           <>
             <h1 className="vp-page-title">Book a visit</h1>
             <p className="vp-page-subtitle">{stepSubtitles[currentStep]}</p>
+
+            {!isVerified && (
+              <div className="vp-alert-gate" role="alert">
+                <div>
+                  <strong style={{ display: "block", marginBottom: "0.2rem" }}>
+                    Verification required before booking ({profile.verificationStatus})
+                  </strong>
+                  <span>
+                    {String(profile.verificationStatus).toLowerCase() === "rejected"
+                      ? "Your visitor verification status is Rejected. Please update your ID/profile and ask staff/admin to verify your account before booking."
+                      : "Your visitor profile is still Pending verification. You need to get verified by facility staff/admin first before submitting a visit booking."}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="vp-btn-secondary"
+                    style={{ padding: "0.45rem 0.9rem", fontSize: "0.75rem" }}
+                    onClick={loadVisitorProfile}
+                    disabled={profileLoading}
+                  >
+                    {profileLoading ? "Refreshing..." : "Refresh status"}
+                  </button>
+                  <button
+                    type="button"
+                    className="vp-btn-primary"
+                    style={{ padding: "0.45rem 0.9rem", fontSize: "0.75rem" }}
+                    onClick={() => setCurrentView("profile")}
+                  >
+                    Go to Profile &amp; Status
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="vp-card vp-stepper">
               {[
@@ -1309,11 +1595,21 @@ export default function VisitorApp({ currentUser, onLogout }) {
                       </div>
 
                       <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                        <button type="submit" className="vp-btn-secondary">
-                          Verify prisoner
+                        <button
+                          type="submit"
+                          className="vp-btn-secondary"
+                          disabled={verifyingPrisoner}
+                        >
+                          {verifyingPrisoner ? "Verifying..." : "Verify prisoner"}
                         </button>
                       </div>
                     </form>
+
+                    {prisonerVerifyError && (
+                      <div className="vp-alert-error" role="alert" style={{ marginTop: "1rem", marginBottom: 0 }}>
+                        {prisonerVerifyError}
+                      </div>
+                    )}
 
                     {prisoner && (
                       <div style={{ marginTop: "1.5rem", paddingTop: "1.5rem", borderTop: "1px solid #E2E6F3" }}>
@@ -1424,18 +1720,30 @@ export default function VisitorApp({ currentUser, onLogout }) {
                           const key = formatDateKey(day);
                           const status = getDateStatus(key);
                           const isSelected = selectedDateKey === key;
+                          const isDisabled = status === "past" || status === "full";
 
                           let btnClass = "vp-cal-day available";
                           if (isSelected) btnClass = "vp-cal-day selected";
+                          else if (status === "past") btnClass = "vp-cal-day unavailable";
                           else if (status === "full") btnClass = "vp-cal-day full";
 
                           return (
                             <button
                               key={key}
                               type="button"
+                              disabled={isDisabled}
                               className={btnClass}
-                              title={status === "full" ? "Fully booked" : "Available"}
-                              onClick={() => setSelectedDateKey(key)}
+                              title={
+                                status === "past"
+                                  ? "Past date"
+                                  : status === "full"
+                                  ? "Fully booked"
+                                  : "Available"
+                              }
+                              onClick={() => {
+                                setSelectedDateKey(key);
+                                setSelectedSlotId("");
+                              }}
                             >
                               {day}
                             </button>
@@ -1462,16 +1770,34 @@ export default function VisitorApp({ currentUser, onLogout }) {
                     <div style={{ marginBottom: "1.5rem" }}>
                       <h3 style={{ fontSize: "1rem", fontWeight: 700, color: "#1A237E", margin: "0 0 0.75rem" }}>
                         Select a time &middot; {formatDisplayDate(selectedDateKey, false)}
+                        {availabilityLoading && (
+                          <span style={{ fontSize: "0.75rem", fontWeight: 500, color: "#757575", marginLeft: "0.5rem" }}>
+                            (Checking slots...)
+                          </span>
+                        )}
                       </h3>
                       <div className="vp-slots-grid">
-                        {activeDateSlots.map((slot) => {
-                          const isFull = slot.remaining === 0;
+                        {availabilityLoading && (!selectedDateKey || !dayAvailability[selectedDateKey]) ? (
+                          VISITATION_SLOT_WINDOWS.map((slot) => (
+                            <div
+                              key={`sk-slot-${slot.id}`}
+                              className="vp-slot-btn"
+                              aria-hidden="true"
+                              style={{ pointerEvents: "none" }}
+                            >
+                              <span className="vp-skeleton" style={{ width: "78%", height: "15px", display: "block" }} />
+                              <span className="vp-skeleton" style={{ width: "56%", height: "11px", display: "block", marginTop: "6px" }} />
+                            </div>
+                          ))
+                        ) : (
+                          activeDateSlots.map((slot) => {
+                          const isFull = slot.remaining === 0 || slot.isPastSlot;
                           const isSelected = selectedSlotId === slot.id;
                           return (
                             <button
                               key={slot.id}
                               type="button"
-                              disabled={isFull}
+                              disabled={isFull || !selectedDateKey}
                               className={`vp-slot-btn ${isFull ? "full" : isSelected ? "selected" : ""}`}
                               onClick={() => handleSelectSlot(slot)}
                             >
@@ -1485,11 +1811,16 @@ export default function VisitorApp({ currentUser, onLogout }) {
                                 {slot.label}
                               </div>
                               <div style={{ fontSize: "11px", color: "#757575", marginTop: "2px" }}>
-                                {isFull ? "Fully booked" : `${slot.remaining} slots left`}
+                                {slot.isPastSlot
+                                  ? "Time passed"
+                                  : slot.remaining === 0
+                                  ? "Fully booked"
+                                  : `${slot.remaining} of ${slot.capacity} slots left`}
                               </div>
                             </button>
                           );
-                        })}
+                        })
+                        )}
                       </div>
                     </div>
 
@@ -1777,6 +2108,12 @@ export default function VisitorApp({ currentUser, onLogout }) {
                       </div>
                     </div>
 
+                    {submitError && (
+                      <div className="vp-alert-error" role="alert">
+                        <strong>Booking could not be submitted:</strong> {submitError}
+                      </div>
+                    )}
+
                     <div style={{ display: "flex", justifyContent: "space-between" }}>
                       <button type="button" className="vp-btn-secondary" onClick={() => setCurrentStep(3)}>
                         Back
@@ -1881,8 +2218,16 @@ export default function VisitorApp({ currentUser, onLogout }) {
                 </p>
               </div>
               <div style={{ display: "flex", gap: "0.75rem" }}>
-                <button type="button" className="vp-btn-secondary" onClick={syncAppointmentStatuses}>
-                  Refresh status
+                <button
+                  type="button"
+                  className="vp-btn-secondary"
+                  onClick={() => {
+                    syncAppointmentStatuses();
+                    loadVisitorProfile();
+                  }}
+                  disabled={requestsLoading}
+                >
+                  {requestsLoading ? "Refreshing..." : "Refresh status"}
                 </button>
                 <button type="button" className="vp-btn-primary" onClick={handleStartNewBooking}>
                   + Book a visit
@@ -1890,7 +2235,31 @@ export default function VisitorApp({ currentUser, onLogout }) {
               </div>
             </div>
 
-            {submittedRequests.length === 0 ? (
+            {requestsError && (
+              <div className="vp-alert-error" role="alert">
+                {requestsError}
+              </div>
+            )}
+
+            {requestsLoading && submittedRequests.length === 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                {[1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className="vp-card"
+                    style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}
+                    aria-hidden="true"
+                  >
+                    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "8px" }}>
+                      <span className="vp-skeleton" style={{ width: "140px", height: "16px" }} />
+                      <span className="vp-skeleton" style={{ width: "220px", height: "18px" }} />
+                      <span className="vp-skeleton" style={{ width: "190px", height: "12px" }} />
+                    </div>
+                    <span className="vp-skeleton" style={{ width: "100px", height: "32px", borderRadius: "10px" }} />
+                  </div>
+                ))}
+              </div>
+            ) : submittedRequests.length === 0 ? (
               <div className="vp-card" style={{ textAlign: "center", padding: "3rem 1.5rem" }}>
                 <p style={{ fontSize: "0.875rem", color: "#757575", margin: "0 0 1rem" }}>
                   You have not submitted any visit requests yet.

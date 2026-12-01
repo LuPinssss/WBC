@@ -11,7 +11,8 @@ import {
   X,
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
-import { getTankClass } from "./CellList";
+import { getTankClass, renderCellGenderBadge } from "./CellList";
+import { DetailSkeleton } from "../../components/Skeleton";
 
 export default function CellDetails() {
   const { id } = useParams();
@@ -22,6 +23,8 @@ export default function CellDetails() {
   const {
     cells,
     prisoners,
+    loading,
+    error,
     removePrisonerFromCell,
     bringBackMaintenancePrisoners,
   } = usePrisoners();
@@ -39,6 +42,21 @@ export default function CellDetails() {
   const backLabel = fromOccupancy
     ? `Back to Occupancy Review (${fromOccupancy.building} → ${fromOccupancy.block})`
     : "Back to Cell List";
+
+  if (loading && !cell) {
+    return <DetailSkeleton />;
+  }
+
+  if (error && !cell) {
+    return (
+      <div className="e-page">
+        <Link to={backTo} state={backState} className="e-back-link">
+          <ArrowLeft size={16} /> {backLabel}
+        </Link>
+        <div className="e-alert-box is-danger">{error}</div>
+      </div>
+    );
+  }
 
   if (!cell) {
     return (
@@ -105,7 +123,10 @@ export default function CellDetails() {
 
       <div className="e-head-row">
         <div>
-          <h1>{cell.name}</h1>
+          <h1 style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span>{cell.name}</span>
+            {renderCellGenderBadge(cell.gender)}
+          </h1>
           <p>
             Cell ID: <strong>{cell.displayId || cell.id}</strong> • {cell.classification}{" "}
             Security • Status: <strong>{cell.status}</strong>
@@ -218,6 +239,12 @@ export default function CellDetails() {
             <div className="e-dl-row">
               <dt>Security Level</dt>
               <dd>{cell.classification}</dd>
+            </div>
+            <div className="e-dl-row">
+              <dt>Designated For</dt>
+              <dd>
+                {cell.gender ? renderCellGenderBadge(cell.gender) : "Unspecified"}
+              </dd>
             </div>
           </dl>
         </section>

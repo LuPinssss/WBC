@@ -13,8 +13,11 @@ import {
 } from "lucide-react";
 import {
   MAX_VISITORS_PER_BOOKING,
+  getSlotRuleForTime,
   useVisitations,
 } from "../../data/VisitationContext";
+import { getPhilippineDateIso } from "../../../constants/visitationSlots";
+import { SkeletonBlock, StatCardsSkeleton, TableSkeleton } from "../../components/Skeleton";
 
 const TABS = [
   { id: "requests", label: "Appointment Requests" },
@@ -45,6 +48,7 @@ export default function VisitationManagement() {
     appointments,
     getSlotSummaryForDate,
     refreshAppointments,
+    loading,
     busyId,
     error,
     decideAppointment,
@@ -52,7 +56,7 @@ export default function VisitationManagement() {
     checkOutAppointment,
   } = useVisitations();
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getPhilippineDateIso();
   const [activeTab, setActiveTab] = useState("requests");
   const [statusFilter, setStatusFilter] = useState("All");
   const [periodFilter, setPeriodFilter] = useState("All");
@@ -85,13 +89,9 @@ export default function VisitationManagement() {
 
       if (activeTab === "requests" && st !== "pending") return false;
       if (activeTab === "checkin" && !["approved", "checkedin"].includes(st)) return false;
-      if (activeTab === "history" && !["rejected", "cancelled", "completed"].includes(st)) {
-        return false;
-      }
 
       const matchesStatus = statusFilter === "All" || st === statusFilter.toLowerCase();
-      const hour = Number(String(a.startTime || "08:00").split(":")[0]);
-      const period = hour < 12 ? "Morning" : hour < 17 ? "Afternoon" : "Near Night";
+      const period = a.slotRule?.period || getSlotRuleForTime(a.startTime).period;
       const matchesPeriod = periodFilter === "All" || period === periodFilter;
       const matchesQuery =
         !q ||
@@ -244,22 +244,29 @@ export default function VisitationManagement() {
       <section
         className="e-summary"
         aria-label={`Time-window slot rules for ${activeQuotaDate}`}
-        style={{ marginBottom: "16px" }}
+        style={{
+          marginBottom: "16px",
+          gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
+        }}
       >
-        {dateSlotSummary.slice(0, 4).map((w) => (
-          <div className="e-stat" key={w.id}>
-            <div className="e-stat-top">
-              <div className="e-stat-value" style={{ fontVariantNumeric: "tabular-nums" }}>
-                {w.remaining}/{w.maxSlots}
+        {loading && appointments.length === 0 ? (
+          <StatCardsSkeleton count={5} />
+        ) : (
+          dateSlotSummary.map((w) => (
+            <div className="e-stat" key={w.id}>
+              <div className="e-stat-top">
+                <div className="e-stat-value" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {w.remaining}/{w.maxSlots}
+                </div>
+                <span className="e-badge e-badge-info">{w.period}</span>
               </div>
-              <span className="e-badge e-badge-info">{w.period}</span>
+              <div className="e-stat-label">{w.label}</div>
+              <div className="e-stat-note">
+                {w.used} booked on {activeQuotaDate} • Cap {w.maxSlots} slots
+              </div>
             </div>
-            <div className="e-stat-label">{w.label}</div>
-            <div className="e-stat-note">
-              {w.used} booked on {activeQuotaDate} • Cap {w.maxSlots} slots
-            </div>
-          </div>
-        ))}
+          ))
+        )}
       </section>
 
       {error && (
@@ -360,7 +367,13 @@ export default function VisitationManagement() {
             <p className="e-soft" style={{ marginTop: 0 }}>
               Reflects visitor bookings stored in the database for {selectedDate}.
             </p>
-            {appointmentsOnSelectedDate.length === 0 ? (
+            {loading && appointments.length === 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <SkeletonBlock width="100%" height="56px" radius="10px" />
+                <SkeletonBlock width="100%" height="56px" radius="10px" />
+                <SkeletonBlock width="100%" height="56px" radius="10px" />
+              </div>
+            ) : appointmentsOnSelectedDate.length === 0 ? (
               <p className="e-empty">No appointments scheduled on {selectedDate}.</p>
             ) : (
               <ul className="e-list">
@@ -421,8 +434,9 @@ export default function VisitationManagement() {
             >
               <option value="All">All Times</option>
               <option value="Morning">Morning (10 cap)</option>
-              <option value="Afternoon">Afternoon</option>
-              <option value="Near Night">Near Night (lower cap)</option>
+              <option value="Afternoon">Afternoon (6 cap)</option>
+              <option value="Late Afternoon">Late Afternoon (4 cap)</option>
+              <option value="Near Night">Near Night (3 cap)</option>
             </select>
           </div>
 
@@ -440,7 +454,9 @@ export default function VisitationManagement() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.length === 0 ? (
+                {loading && appointments.length === 0 ? (
+                  <TableSkeleton rows={6} cols={7} />
+                ) : filtered.length === 0 ? (
                   <tr>
                     <td colSpan={7}>
                       <div className="e-empty">

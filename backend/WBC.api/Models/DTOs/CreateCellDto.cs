@@ -8,5 +8,6 @@ public class CreateCellDto
     public int Capacity { get; set; }
     public string SecurityLevel { get; set; } = string.Empty;
     public string? CellType { get; set; }
+    public string? Gender { get; set; }
     public string Status { get; set; } = "Available";
 }

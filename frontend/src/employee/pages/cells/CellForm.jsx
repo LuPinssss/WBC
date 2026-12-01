@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
+import { FormSkeleton } from "../../components/Skeleton";
 
 const BACKEND_CELL_LEVELS = ["Medium", "High"];
 const STARTER_BUILDING = "Main Building";
@@ -26,6 +27,7 @@ function buildFormState(existing, today) {
       building: STARTER_BUILDING,
       block: "",
       classification: "Medium",
+      gender: "Male",
       isSingleCell: false,
       capacity: "4",
       status: "Available",
@@ -41,6 +43,7 @@ function buildFormState(existing, today) {
     classification: normalizeCellLevel(
       existing.securityLevel ?? existing.classification
     ),
+    gender: existing.gender === "Female" ? "Female" : "Male",
     isSingleCell: Boolean(existing.isSingleCell) || Number(existing.capacity) === 1,
     capacity: String(existing.capacity ?? 1),
     status: existing.status || "Available",
@@ -59,6 +62,7 @@ export default function CellForm() {
     cells,
     buildings,
     loading,
+    error,
     addBuilding,
     addBlockToBuilding,
     addCell,
@@ -97,9 +101,16 @@ export default function CellForm() {
   }, [existing, today]);
 
   if (loading && isEdit && !existing) {
+    return <FormSkeleton />;
+  }
+
+  if (error && isEdit && !existing) {
     return (
       <div className="e-page">
-        <p className="e-soft">Loading cell record...</p>
+        <Link to="/employee/cells" className="e-back-link">
+          <ArrowLeft size={16} /> Back to Cell List
+        </Link>
+        <div className="e-alert-box is-danger">{error}</div>
       </div>
     );
   }
@@ -211,6 +222,8 @@ export default function CellForm() {
       block: form.block,
       securityLevel: chosenLevel,
       classification: chosenLevel,
+      gender: form.gender,
+      cellType: existing?.cellType || form.gender,
       isSingleCell: form.isSingleCell,
       capacity: form.isSingleCell ? 1 : Number(form.capacity),
       status: form.status,
@@ -297,6 +310,8 @@ export default function CellForm() {
         block: form.block,
         securityLevel: chosenLevel,
         classification: chosenLevel,
+        gender: form.gender,
+        cellType: existing?.cellType || form.gender,
         isSingleCell: form.isSingleCell,
         capacity: form.isSingleCell ? 1 : Number(form.capacity),
         status: "Maintenance",
@@ -486,6 +501,27 @@ export default function CellForm() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="e-field">
+              <label htmlFor="cellGender">
+                Designated Prisoner Gender <span className="e-req">*</span>
+              </label>
+              <select
+                id="cellGender"
+                className="e-select"
+                value={form.gender}
+                disabled={isEdit && occupantCount > 0 && Boolean(existing?.gender)}
+                onChange={(e) => setField("gender", e.target.value)}
+              >
+                <option value="Male">Male</option>
+                <option value="Female">Female (For Female)</option>
+              </select>
+              {isEdit && occupantCount > 0 && Boolean(existing?.gender) && (
+                <span className="e-soft" style={{ fontSize: "11px" }}>
+                  Gender designation cannot be changed while prisoners are assigned.
+                </span>
+              )}
             </div>
 
             <div className="e-field is-full">

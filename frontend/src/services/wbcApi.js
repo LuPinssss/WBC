@@ -370,28 +370,25 @@ export const wbcApi = {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    approve: (id, data = {}) =>
-      request(`/api/VisitAppointments/${id}/approve`, {
-        method: "PATCH",
-        body: JSON.stringify(data),
+    approve: (id) =>
+      request(`/api/VisitAppointments/${id}/decision?approve=true`, {
+        method: "PUT",
       }),
-    reject: (id, data = {}) =>
-      request(`/api/VisitAppointments/${id}/reject`, {
-        method: "PATCH",
-        body: JSON.stringify(data),
+    reject: (id) =>
+      request(`/api/VisitAppointments/${id}/decision?approve=false`, {
+        method: "PUT",
       }),
     checkIn: (id) =>
       request(`/api/VisitAppointments/${id}/check-in`, {
-        method: "PATCH",
+        method: "PUT",
       }),
     checkOut: (id) =>
       request(`/api/VisitAppointments/${id}/check-out`, {
-        method: "PATCH",
+        method: "PUT",
       }),
-    cancel: (id, data = {}) =>
-      request(`/api/VisitAppointments/${id}/cancel`, {
-        method: "PATCH",
-        body: JSON.stringify(data),
+    cancel: (id) =>
+      request(`/api/VisitAppointments/${id}`, {
+        method: "DELETE",
       }),
   },
 

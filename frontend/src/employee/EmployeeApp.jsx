@@ -31,8 +31,11 @@ import VisitorList from "./pages/visitors/VisitorList";
 import VisitorDetails from "./pages/visitors/VisitorDetails";
 import VisitorForm from "./pages/visitors/VisitorForm";
 import VisitationManagement from "./pages/visitations/VisitationManagement";
+import EmployeeProfile from "./pages/profile/EmployeeProfile";
 import { EMPLOYEE_NAV_ITEMS } from "./constants/navigation";
 import ReportsAnalyticsDashboard from "../components/reports/ReportsAnalyticsDashboard";
+import { getAuthSession } from "./data/apiClient";
+import { clearStoredSession, isTokenExpired } from "../services/wbcApi";
 
 function EmployeeRoutes({ theme, onToggleTheme }) {
   return (
@@ -80,6 +83,9 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
               {/* Visitation Management Route */}
               <Route path="visitation" element={<VisitationManagement />} />
 
+              {/* Employee Profile Route */}
+              <Route path="profile" element={<EmployeeProfile />} />
+
               <Route
                 path="reports/*"
                 element={<ReportsAnalyticsDashboard roleTitle="Employee" />}
@@ -93,7 +99,9 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
                   i.id !== "restrictions" &&
                   i.id !== "assignments" &&
                   i.id !== "visitors" &&
-                  i.id !== "visitation"
+                  i.id !== "visitation" &&
+                  i.id !== "reports" &&
+                  i.id !== "profile"
               ).map((item) => (
                 <Route
                   key={item.id}
@@ -118,6 +126,14 @@ function EmployeeRoutes({ theme, onToggleTheme }) {
 
 export default function EmployeeApp({ theme, onToggleTheme }) {
   const hasRouter = useInRouterContext();
+  const session = getAuthSession();
+  const role = String(session?.role || "").trim().toLowerCase();
+  if (!session?.token || isTokenExpired(session.token) || role === "visitor") {
+    clearStoredSession();
+    window.location.replace("/");
+    return null;
+  }
+
   const content = (
     <EmployeeRoutes theme={theme} onToggleTheme={onToggleTheme} />
   );

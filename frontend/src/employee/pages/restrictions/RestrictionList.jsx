@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Search, Ban, Camera, ArrowUpRight, X } from "lucide-react";
 import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
+import { TableSkeleton } from "../../components/Skeleton";
+import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
 
 const PAGE_SIZE = 10;
 
@@ -16,6 +18,7 @@ export default function RestrictionList() {
   } = usePrisoners();
 
   const [query, setQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(query, 180);
   const [statusFilter, setStatusFilter] = useState("Active");
   const [page, setPage] = useState(1);
   const [actionMsg, setActionMsg] = useState("");
@@ -40,7 +43,7 @@ export default function RestrictionList() {
   }, [prisoners, previewPrisonerId]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return restrictions.filter((r) => {
       const isActive = r.isActive !== false && r.status !== "Inactive";
       if (statusFilter === "Active" && !isActive) return false;
@@ -63,7 +66,7 @@ export default function RestrictionList() {
         String(r.reason || "").toLowerCase().includes(q)
       );
     });
-  }, [restrictions, query, statusFilter, prisonerMap]);
+  }, [restrictions, debouncedQuery, statusFilter, prisonerMap]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -185,12 +188,8 @@ export default function RestrictionList() {
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={6} style={{ textAlign: "center", padding: 32 }}>
-                  Loading restrictions...
-                </td>
-              </tr>
+            {loading && restrictions.length === 0 ? (
+              <TableSkeleton rows={8} cols={6} />
             ) : paginated.length === 0 ? (
               <tr>
                 <td colSpan={6} style={{ textAlign: "center", padding: 32 }}>

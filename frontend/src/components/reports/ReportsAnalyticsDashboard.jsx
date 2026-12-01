@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
@@ -353,6 +353,10 @@ export default function ReportsAnalyticsDashboard() {
     buildRuleSummary(normalizeBundle({}, 6))
   );
   const [summarySource, setSummarySource] = useState("fallback_rule");
+  const summarySourceRef = useRef(summarySource);
+  useEffect(() => {
+    summarySourceRef.current = summarySource;
+  }, [summarySource]);
   const [aiModelLabel, setAiModelLabel] = useState("Fallback Rule");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiNote, setAiNote] = useState("");
@@ -416,7 +420,7 @@ export default function ReportsAnalyticsDashboard() {
         setHoveredLineIdx(null);
         setSyncedAt(new Date().toLocaleTimeString());
         setAiSummaryItems((prevItems) =>
-          summarySource === "ai" ? prevItems : buildRuleSummary(normalized)
+          summarySourceRef.current === "ai" ? prevItems : buildRuleSummary(normalized)
         );
       } catch (err) {
         setError(err?.message || "Failed to load analytics data.");
@@ -424,7 +428,7 @@ export default function ReportsAnalyticsDashboard() {
         setLoading(false);
       }
     },
-    [summarySource]
+    []
   );
 
   useEffect(() => {
@@ -730,10 +734,19 @@ export default function ReportsAnalyticsDashboard() {
             <span className="bi-kpi-label">Active Prisoners</span>
             <Users size={16} className="bi-kpi-icon" />
           </div>
-          <div className="bi-kpi-value bi-num">{snap.activePrisoners}</div>
-          <div className="bi-kpi-meta">
-            Total: {snap.totalPrisoners} • Inactive: {snap.inactivePrisoners}
-          </div>
+          {loading && !syncedAt ? (
+            <>
+              <span className="bi-skeleton" style={{ width: "64px", height: "28px", marginTop: "6px" }} />
+              <span className="bi-skeleton" style={{ width: "130px", height: "12px", marginTop: "8px" }} />
+            </>
+          ) : (
+            <>
+              <div className="bi-kpi-value bi-num">{snap.activePrisoners}</div>
+              <div className="bi-kpi-meta">
+                Total: {snap.totalPrisoners} • Inactive: {snap.inactivePrisoners}
+              </div>
+            </>
+          )}
         </div>
 
         <button
@@ -752,10 +765,19 @@ export default function ReportsAnalyticsDashboard() {
               <ArrowUpRight size={15} className="bi-kpi-arrow" />
             </span>
           </div>
-          <div className="bi-kpi-value bi-num">{snap.occupancyRate}%</div>
-          <div className="bi-kpi-meta">
-            {snap.occupiedBeds}/{snap.totalCapacity} slots ({snap.freeSlots} free)
-          </div>
+          {loading && !syncedAt ? (
+            <>
+              <span className="bi-skeleton" style={{ width: "64px", height: "28px", marginTop: "6px" }} />
+              <span className="bi-skeleton" style={{ width: "140px", height: "12px", marginTop: "8px" }} />
+            </>
+          ) : (
+            <>
+              <div className="bi-kpi-value bi-num">{snap.occupancyRate}%</div>
+              <div className="bi-kpi-meta">
+                {snap.occupiedBeds}/{snap.totalCapacity} slots ({snap.freeSlots} free)
+              </div>
+            </>
+          )}
         </button>
 
         <button
@@ -770,10 +792,19 @@ export default function ReportsAnalyticsDashboard() {
               <ArrowUpRight size={15} className="bi-kpi-arrow" />
             </span>
           </div>
-          <div className="bi-kpi-value bi-num">{snap.activeAssignments}</div>
-          <div className="bi-kpi-meta">
-            Released: {snap.releasedAssignments} • Total: {snap.totalAssignments}
-          </div>
+          {loading && !syncedAt ? (
+            <>
+              <span className="bi-skeleton" style={{ width: "64px", height: "28px", marginTop: "6px" }} />
+              <span className="bi-skeleton" style={{ width: "140px", height: "12px", marginTop: "8px" }} />
+            </>
+          ) : (
+            <>
+              <div className="bi-kpi-value bi-num">{snap.activeAssignments}</div>
+              <div className="bi-kpi-meta">
+                Released: {snap.releasedAssignments} • Total: {snap.totalAssignments}
+              </div>
+            </>
+          )}
         </button>
 
         <div className="bi-kpi-card">
@@ -781,10 +812,19 @@ export default function ReportsAnalyticsDashboard() {
             <span className="bi-kpi-label">Pending Visit Requests</span>
             <CalendarCheck size={16} className="bi-kpi-icon" />
           </div>
-          <div className="bi-kpi-value bi-num">{snap.pendingVisits}</div>
-          <div className="bi-kpi-meta">
-            Upcoming: {snap.upcomingVisits} • Total: {snap.totalVisits}
-          </div>
+          {loading && !syncedAt ? (
+            <>
+              <span className="bi-skeleton" style={{ width: "64px", height: "28px", marginTop: "6px" }} />
+              <span className="bi-skeleton" style={{ width: "130px", height: "12px", marginTop: "8px" }} />
+            </>
+          ) : (
+            <>
+              <div className="bi-kpi-value bi-num">{snap.pendingVisits}</div>
+              <div className="bi-kpi-meta">
+                Upcoming: {snap.upcomingVisits} • Total: {snap.totalVisits}
+              </div>
+            </>
+          )}
         </div>
       </section>
 
@@ -804,18 +844,26 @@ export default function ReportsAnalyticsDashboard() {
             type="button"
             className="bi-btn bi-btn-primary"
             onClick={handleGenerateAiSummary}
-            disabled={aiLoading}
+            disabled={aiLoading || (loading && !syncedAt)}
           >
             <Sparkles size={16} />
             {aiLoading ? "Generating..." : "Generate AI Summary"}
           </button>
         </div>
 
-        <ul className="bi-insight-list">
-          {aiSummaryItems.map((item, idx) => (
-            <li key={idx}>{item}</li>
-          ))}
-        </ul>
+        {loading && !syncedAt ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "10px" }} aria-hidden="true">
+            <span className="bi-skeleton" style={{ width: "86%", height: "14px" }} />
+            <span className="bi-skeleton" style={{ width: "74%", height: "14px" }} />
+            <span className="bi-skeleton" style={{ width: "68%", height: "14px" }} />
+          </div>
+        ) : (
+          <ul className="bi-insight-list">
+            {aiSummaryItems.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        )}
 
         {aiNote && <p className="bi-inline-note">{aiNote}</p>}
       </section>
@@ -830,7 +878,19 @@ export default function ReportsAnalyticsDashboard() {
             <PieChartIcon size={18} className="bi-kpi-icon" />
           </div>
 
-          {pieSlices.length === 0 ? (
+          {loading && !syncedAt ? (
+            <div className="bi-pie-layout" aria-hidden="true">
+              <span className="bi-skeleton" style={{ width: "152px", height: "152px", borderRadius: "50%" }} />
+              <div className="bi-legend-list" style={{ flex: 1 }}>
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="bi-legend-item">
+                    <span className="bi-skeleton" style={{ width: "110px", height: "14px" }} />
+                    <span className="bi-skeleton" style={{ width: "56px", height: "14px" }} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : pieSlices.length === 0 ? (
             <p className="bi-empty">No classification data available.</p>
           ) : (
             <div className="bi-pie-layout">
@@ -907,7 +967,19 @@ export default function ReportsAnalyticsDashboard() {
             <BarChart3 size={18} className="bi-kpi-icon" />
           </div>
 
-          {snap.admissionRows.length === 0 ? (
+          {loading && !syncedAt ? (
+            <div className="bi-col-chart" aria-hidden="true">
+              {[48, 76, 62, 88, 54, 70].map((h, idx) => (
+                <div key={`sk-col-${idx}`} className="bi-col-item">
+                  <span className="bi-skeleton" style={{ width: "22px", height: "12px" }} />
+                  <div className="bi-col-track">
+                    <span className="bi-skeleton" style={{ width: "100%", height: `${h}%`, borderRadius: "6px 6px 0 0" }} />
+                  </div>
+                  <span className="bi-skeleton" style={{ width: "32px", height: "10px" }} />
+                </div>
+              ))}
+            </div>
+          ) : snap.admissionRows.length === 0 ? (
             <p className="bi-empty">No admission records for this window.</p>
           ) : (
             <div className="bi-col-chart">
@@ -932,32 +1004,46 @@ export default function ReportsAnalyticsDashboard() {
         <section className="bi-card bi-card-compact">
           <h2 className="bi-card-title">Visitation Summary</h2>
           <p className="bi-card-desc">Appointment volume by status</p>
-          <ul className="bi-bar-list">
-            {[
-              { label: "Pending", count: snap.pendingVisits, tone: "tone-warn" },
-              { label: "Upcoming Approved", count: snap.upcomingVisits, tone: "tone-ok" },
-              { label: "Completed", count: snap.completedVisits, tone: "tone-info" },
-            ].map((item) => {
-              const maxV = Math.max(
-                1,
-                snap.pendingVisits,
-                snap.upcomingVisits,
-                snap.completedVisits
-              );
-              const pct = Math.round((item.count / maxV) * 100);
-              return (
-                <li key={item.label} className="bi-bar-row">
+          {loading && !syncedAt ? (
+            <ul className="bi-bar-list" aria-hidden="true">
+              {[1, 2, 3].map((n) => (
+                <li key={`sk-vis-${n}`} className="bi-bar-row">
                   <div className="bi-bar-meta">
-                    <span>{item.label}</span>
-                    <span className="bi-num">{item.count}</span>
+                    <span className="bi-skeleton" style={{ width: "120px", height: "12px" }} />
+                    <span className="bi-skeleton" style={{ width: "28px", height: "12px" }} />
                   </div>
-                  <div className="bi-bar-track">
-                    <div className={`bi-bar-fill ${item.tone}`} style={{ width: `${pct}%` }} />
-                  </div>
+                  <span className="bi-skeleton" style={{ width: "100%", height: "10px", borderRadius: "999px" }} />
                 </li>
-              );
-            })}
-          </ul>
+              ))}
+            </ul>
+          ) : (
+            <ul className="bi-bar-list">
+              {[
+                { label: "Pending", count: snap.pendingVisits, tone: "tone-warn" },
+                { label: "Upcoming Approved", count: snap.upcomingVisits, tone: "tone-ok" },
+                { label: "Completed", count: snap.completedVisits, tone: "tone-info" },
+              ].map((item) => {
+                const maxV = Math.max(
+                  1,
+                  snap.pendingVisits,
+                  snap.upcomingVisits,
+                  snap.completedVisits
+                );
+                const pct = Math.round((item.count / maxV) * 100);
+                return (
+                  <li key={item.label} className="bi-bar-row">
+                    <div className="bi-bar-meta">
+                      <span>{item.label}</span>
+                      <span className="bi-num">{item.count}</span>
+                    </div>
+                    <div className="bi-bar-track">
+                      <div className={`bi-bar-fill ${item.tone}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
 
         <section className="bi-card">
@@ -965,7 +1051,9 @@ export default function ReportsAnalyticsDashboard() {
             <div>
               <h2 className="bi-card-title">Active Cell Occupancy Breakdown</h2>
               <p className="bi-card-desc">
-                Showing {pagedCells.length} of {snap.cellBreakdownRows.length} active cells
+                {loading && !syncedAt
+                  ? "Loading active cells..."
+                  : `Showing ${pagedCells.length} of ${snap.cellBreakdownRows.length} active cells`}
               </p>
             </div>
             {snap.cellBreakdownRows.length > cellPageSize && (
@@ -993,7 +1081,30 @@ export default function ReportsAnalyticsDashboard() {
             )}
           </div>
 
-          {pagedCells.length === 0 ? (
+          {loading && !syncedAt ? (
+            <div className="bi-table-wrap" aria-hidden="true">
+              <table className="bi-table">
+                <thead>
+                  <tr>
+                    <th>Cell</th>
+                    <th>Building / Block</th>
+                    <th className="bi-right">Occupancy</th>
+                    <th className="bi-right">Rate</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <tr key={`sk-cell-${n}`}>
+                      <td><span className="bi-skeleton" style={{ width: "68px", height: "13px" }} /></td>
+                      <td><span className="bi-skeleton" style={{ width: "130px", height: "13px" }} /></td>
+                      <td className="bi-right"><span className="bi-skeleton" style={{ width: "44px", height: "13px" }} /></td>
+                      <td className="bi-right"><span className="bi-skeleton" style={{ width: "36px", height: "13px" }} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : pagedCells.length === 0 ? (
             <p className="bi-empty">No active cells found.</p>
           ) : (
             <div className="bi-table-wrap">

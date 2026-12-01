@@ -13,6 +13,24 @@ import { unwrapList, wbcApi } from "../../services/wbcApi";
 const SECURITY_LEVELS = ["Minimum", "Medium", "Maximum", "High"];
 const CELL_STATUSES = ["Available", "Maintenance", "Inactive"];
 
+function normalizeCellGender(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (!v) return "";
+  if (v === "f" || v.includes("female")) return "Female";
+  if (v === "m" || v.includes("male")) return "Male";
+  return "";
+}
+
+function renderSaGenderBadge(gender) {
+  if (gender === "Female") {
+    return <span className="sa-badge sa-badge-for-female">For Female</span>;
+  }
+  if (gender === "Male") {
+    return <span className="sa-badge sa-badge-male">Male</span>;
+  }
+  return null;
+}
+
 export default function CellManagement({ subView = "cells-records", globalSearch = "", refreshSignal }) {
   const [cells, setCells] = useState([]);
   const [assignments, setAssignments] = useState([]);
@@ -33,6 +51,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
     capacity: 2,
     securityLevel: "Medium",
     cellType: "Standard",
+    gender: "Male",
     status: "Available",
   });
 
@@ -103,6 +122,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
       return {
         ...c,
         _id: id,
+        _gender: normalizeCellGender(c.gender ?? c.Gender ?? c.cellType ?? c.CellType),
         _activeAssignments: activeAssignments,
         _historyAssignments: cellAssignments,
         _currentOccupancy: currentOccupancy,
@@ -140,6 +160,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
       capacity: 2,
       securityLevel: "Medium",
       cellType: "Standard",
+      gender: "Male",
       status: "Available",
     });
     setFormError("");
@@ -153,6 +174,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
       capacity: Number(c.capacity ?? 2),
       securityLevel: c.securityLevel || "Medium",
       cellType: c.cellType || "Standard",
+      gender: c._gender === "Female" ? "Female" : "Male",
       status: c.status || "Available",
     });
     setFormError("");
@@ -415,6 +437,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
                 <div className="sa-inline-badges">
                   <Building2 size={15} className="sa-text-primary" />
                   <strong>{c.cellNumber || `Cell #${c._id}`}</strong>
+                  {renderSaGenderBadge(c._gender)}
                 </div>
               ),
             },
@@ -493,7 +516,7 @@ export default function CellManagement({ subView = "cells-records", globalSearch
         open={!!detailCell}
         wide
         title={`Cell ${detailCell?.cellNumber || ""}`}
-        subtitle={`Security Level: ${detailCell?.securityLevel || "—"} · Capacity: ${detailCell?._currentOccupancy ?? 0}/${detailCell?.capacity ?? 0}`}
+        subtitle={`Security Level: ${detailCell?.securityLevel || "—"} · Gender: ${detailCell?._gender === "Female" ? "For Female" : detailCell?._gender || "Unspecified"} · Capacity: ${detailCell?._currentOccupancy ?? 0}/${detailCell?.capacity ?? 0}`}
         onClose={() => setDetailCell(null)}
         footer={
           <button
@@ -615,19 +638,32 @@ export default function CellManagement({ subView = "cells-records", globalSearch
               />
             </label>
           </div>
-          <label className="sa-field">
-            <span>Status</span>
-            <select
-              value={cellForm.status}
-              onChange={(e) => setCellForm({ ...cellForm, status: e.target.value })}
-            >
-              {CELL_STATUSES.map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="sa-form-row">
+            <label className="sa-field">
+              <span>Designated Prisoner Gender *</span>
+              <select
+                value={cellForm.gender}
+                disabled={Boolean(editingCell && editingCell._currentOccupancy > 0 && editingCell._gender)}
+                onChange={(e) => setCellForm({ ...cellForm, gender: e.target.value })}
+              >
+                <option value="Male">Male</option>
+                <option value="Female">Female (For Female)</option>
+              </select>
+            </label>
+            <label className="sa-field">
+              <span>Status</span>
+              <select
+                value={cellForm.status}
+                onChange={(e) => setCellForm({ ...cellForm, status: e.target.value })}
+              >
+                {CELL_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
 
           {formError && <div className="sa-form-error">{formError}</div>}
 

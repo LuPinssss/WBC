@@ -21,10 +21,26 @@ let caseSeq = 100;
 
 async function fetchAllPages(path, pageSize = 200, concurrency = 5) {
   const sep = path.includes("?") ? "&" : "?";
-  const all = [];
-  for (let start = 1; start < 400; start += concurrency) {
+  const firstRes = await apiRequest(`${path}${sep}page=1&pageSize=${pageSize}`);
+  const firstRows = Array.isArray(firstRes.data) ? firstRes.data : [];
+  if (firstRows.length < pageSize) {
+    return { data: firstRows };
+  }
+
+  const all = [...firstRows];
+  const totalCount = Number(firstRes.totalCount);
+  if (Number.isFinite(totalCount) && totalCount <= firstRows.length) {
+    return { data: all };
+  }
+
+  const maxPages = Number.isFinite(totalCount)
+    ? Math.ceil(totalCount / pageSize)
+    : 400;
+
+  for (let start = 2; start <= maxPages; start += concurrency) {
+    const batchCount = Math.min(concurrency, maxPages - start + 1);
     const pages = await Promise.all(
-      Array.from({ length: concurrency }, (_, i) =>
+      Array.from({ length: batchCount }, (_, i) =>
         apiRequest(`${path}${sep}page=${start + i}&pageSize=${pageSize}`)
       )
     );
@@ -78,6 +94,14 @@ export function isClassificationCompatible(prisonerClass, cellClass) {
 
 function toBackendSecurityLevel(level) {
   return normalizeSecurityTier(level);
+}
+
+export function normalizeCellGender(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (!v) return "";
+  if (v === "f" || v.includes("female")) return "Female";
+  if (v === "m" || v.includes("male")) return "Male";
+  return "";
 }
 
 function splitSentenceDuration(rawYears) {
@@ -195,6 +219,8 @@ function normalizeCell(raw, activeAssignments = []) {
   const cellNumber = raw.cellNumber ?? raw.CellNumber ?? "";
   const rawBuilding = String(raw.building ?? raw.Building ?? "").trim();
   const rawBlock = String(raw.block ?? raw.Block ?? "").trim();
+  const cellType = raw.cellType ?? raw.CellType ?? "";
+  const gender = normalizeCellGender(raw.gender ?? raw.Gender ?? cellType);
 
   return {
     ...raw,
@@ -207,6 +233,8 @@ function normalizeCell(raw, activeAssignments = []) {
     block: rawBlock,
     securityLevel: secLevel,
     classification: secLevel,
+    cellType,
+    gender,
     capacity: cap,
     isSingleCell: cap === 1,
     isTempHolding: Boolean(raw.isTempHolding),
@@ -774,11 +802,14 @@ export function PrisonerProvider({ children }) {
         String(dto.building ?? dto.Building ?? "").trim() || DEFAULT_BUILDING;
       const blockVal = String(dto.block ?? dto.Block ?? "").trim() || null;
 
+      const genderVal = normalizeCellGender(dto.gender ?? dto.Gender);
       const payload = {
         CellNumber: String(dto.cellNumber ?? dto.CellNumber ?? dto.name ?? "").trim(),
         Building: buildingVal,
         Block: blockVal,
         SecurityLevel: toBackendSecurityLevel(chosenClass),
+        CellType: dto.cellType ?? dto.CellType ?? (genderVal || null),
+        Gender: genderVal || null,
         Capacity: Number(dto.capacity ?? dto.Capacity ?? 1),
         Status: dto.status ?? dto.Status ?? "Available",
       };
@@ -817,6 +848,10 @@ export function PrisonerProvider({ children }) {
         dto.block !== undefined ? dto.block : dto.Block ?? targetCell?.block ?? ""
       ).trim() || null;
 
+    const genderVal = normalizeCellGender(
+      dto.gender !== undefined ? dto.gender : dto.Gender ?? targetCell?.gender ?? targetCell?.cellType
+    );
+
     const payload = {
       CellNumber: String(
         dto.cellNumber ?? dto.CellNumber ?? dto.name ?? targetCell?.cellNumber ?? ""
@@ -824,6 +859,11 @@ export function PrisonerProvider({ children }) {
       Building: buildingVal,
       Block: blockVal,
       SecurityLevel: toBackendSecurityLevel(chosenClass),
+      CellType:
+        dto.cellType !== undefined
+          ? dto.cellType
+          : dto.CellType ?? targetCell?.cellType ?? null,
+      Gender: genderVal || null,
       Capacity: Number(dto.capacity ?? dto.Capacity ?? targetCell?.capacity ?? 1),
       Status: dto.status ?? dto.Status ?? targetCell?.status ?? "Available",
     };
@@ -1075,6 +1115,10 @@ export function PrisonerProvider({ children }) {
             ) {
               return false;
             }
+            const prisonerGender = normalizeCellGender(prisoner?.gender);
+            if (prisonerGender && c.gender && prisonerGender !== c.gender) {
+              return false;
+            }
             if (
               c.occupants.some(
                 (occId) => Number(occId) !== pId && blockedPrisonerIds.has(Number(occId))
@@ -1178,6 +1222,13 @@ export function PrisonerProvider({ children }) {
         return {
           ok: false,
           error: "Prisoner security classification does not match the target cell security level.",
+        };
+      }
+      const pGender = normalizeCellGender(targetPrisoner.gender);
+      if (pGender && targetCell.gender && pGender !== targetCell.gender) {
+        return {
+          ok: false,
+          error: `Cannot assign: cell is designated for ${targetCell.gender} prisoners.`,
         };
       }
       if (hasRestrictionWithOccupants(pId, targetCell.occupants || [])) {

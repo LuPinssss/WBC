@@ -17,7 +17,9 @@ import {
   usePrisoners,
   formatDisplayId,
   isClassificationCompatible,
+  normalizeCellGender,
 } from "../../data/PrisonerContext";
+import { renderCellGenderBadge } from "../cells/CellList";
 
 function sourceBadgeClass(source) {
   if (source === "Gemini") return "e-badge e-badge-success";
@@ -251,6 +253,20 @@ export default function NewAssignment() {
         `${cell.classification} security does not match ${selectedPrisoner.classification}`
       );
     }
+    const pGender = normalizeCellGender(selectedPrisoner.gender);
+    if (pGender && cell.gender && pGender !== cell.gender) {
+      blockers.push(`Cell is designated for ${cell.gender} prisoners`);
+    } else if (
+      pGender &&
+      !cell.gender &&
+      cell.occupants.some((occId) => {
+        const occ = prisoners.find((p) => Number(p.id) === Number(occId));
+        const occGender = normalizeCellGender(occ?.gender);
+        return occGender && occGender !== pGender;
+      })
+    ) {
+      blockers.push("Male and female prisoners cannot share a cell");
+    }
     if (
       cell.occupants.some(
         (occId) => Number(occId) !== pId && restrictedPrisonerIds.has(Number(occId))
@@ -410,7 +426,7 @@ export default function NewAssignment() {
         noValidate
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(380px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(340px, 100%), 1fr))",
           gap: "20px",
           alignItems: "start",
         }}
@@ -711,6 +727,7 @@ export default function NewAssignment() {
                             <span className="e-badge e-badge-success">
                               Rank #1 • Score {topRec.score}
                             </span>{" "}
+                            {renderCellGenderBadge(cellObj?.gender)}{" "}
                             <strong style={{ fontSize: "16px", marginLeft: "6px" }}>
                               {cellObj?.displayId || formatDisplayId("C", topRec.cellId)} —{" "}
                               {topRec.cellNumber || cellObj?.name || `Cell ${topRec.cellId}`}
@@ -1038,15 +1055,20 @@ export default function NewAssignment() {
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center",
+                          gap: "6px",
+                          flexWrap: "wrap",
                           marginBottom: "4px",
                         }}
                       >
                         <strong>
                           {cell.displayId || cell.id} — {cell.name}
                         </strong>
-                        <span className="e-badge e-badge-neutral">
-                          {cell.classification}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                          {renderCellGenderBadge(cell.gender)}
+                          <span className="e-badge e-badge-neutral">
+                            {cell.classification}
+                          </span>
+                        </div>
                       </div>
 
                       <div

@@ -9,6 +9,11 @@ import {
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
 import { unwrapList, wbcApi } from "../../services/wbcApi";
+import {
+  formatSlotTimeLabel,
+  getSlotRuleForTime,
+  parseVisitorCountFromPurpose,
+} from "../../constants/visitationSlots";
 
 const SUBVIEW_STATUS_MAP = {
   "visitation-all": "All",
@@ -100,6 +105,9 @@ export default function VisitationManagement({
         _prisonerId: pid,
         _visitorName: a.visitorName || visitorMap.get(vid) || `Visitor #${vid}`,
         _prisonerName: a.prisonerName || prisonerMap.get(pid) || `Prisoner #${pid}`,
+        _slotRule: getSlotRuleForTime(a.startTime ?? a.StartTime),
+        _slotLabel: formatSlotTimeLabel(a.startTime ?? a.StartTime, a.endTime ?? a.EndTime),
+        _visitorCount: parseVisitorCountFromPurpose(a.purpose ?? a.Purpose) || 1,
         _status: a.status || "Pending",
       };
     });
@@ -183,7 +191,7 @@ export default function VisitationManagement({
             label="Status"
             value={statusFilter}
             onChange={setStatusFilter}
-            options={["All", "Pending", "Approved", "Rejected", "Cancelled", "Completed"]}
+            options={["All", "Pending", "Approved", "CheckedIn", "Completed", "Rejected", "Cancelled"]}
           />
         </div>
 
@@ -223,7 +231,7 @@ export default function VisitationManagement({
                 <div>
                   <strong>{a.appointmentDate ? String(a.appointmentDate).slice(0, 10) : "—"}</strong>
                   <div className="sa-muted-xs">
-                    {a.startTime || "—"} – {a.endTime || "—"}
+                    {a._slotLabel} ({a._slotRule?.period}) · {a._visitorCount} visitor(s)
                   </div>
                 </div>
               ),
@@ -271,7 +279,7 @@ export default function VisitationManagement({
                         </button>
                       </>
                     )}
-                    {st === "approved" && !a.checkedInAt && (
+                    {st === "approved" && !(a.checkInTime ?? a.checkedInAt) && (
                       <button
                         type="button"
                         className="sa-btn sa-btn-secondary"
@@ -280,7 +288,11 @@ export default function VisitationManagement({
                         <LogIn size={14} /> Check In
                       </button>
                     )}
-                    {(st === "checkedin" || st === "checked-in" || (st === "approved" && a.checkedInAt && !a.checkedOutAt)) && (
+                    {(st === "checkedin" ||
+                      st === "checked-in" ||
+                      (st === "approved" &&
+                        (a.checkInTime ?? a.checkedInAt) &&
+                        !(a.checkOutTime ?? a.checkedOutAt))) && (
                       <button
                         type="button"
                         className="sa-btn sa-btn-secondary"

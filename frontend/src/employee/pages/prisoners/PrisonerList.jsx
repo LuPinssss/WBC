@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
 import { CASE_OFFENSES } from "../../data/samplePrisoners";
+import { TableSkeleton } from "../../components/Skeleton";
+import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
 
 const PAGE_SIZE = 8;
 const LIST_STATE_KEY = "wbc_prisoner_list_state";
@@ -51,10 +53,11 @@ function classBadgeClass(level) {
 }
 
 export default function PrisonerList() {
-  const { prisoners, deletePrisoner, resetAllDemoData } = usePrisoners();
+  const { prisoners, loading, error, deletePrisoner, resetAllDemoData } = usePrisoners();
   const saved = useMemo(() => readSavedState(), []);
 
   const [query, setQuery] = useState(saved?.query ?? "");
+  const debouncedQuery = useDebouncedValue(query, 180);
   const [caseFilter, setCaseFilter] = useState(saved?.caseFilter ?? "All");
   const [statusFilter, setStatusFilter] = useState(saved?.statusFilter ?? "All");
   const [classFilter, setClassFilter] = useState(saved?.classFilter ?? "All");
@@ -71,7 +74,7 @@ export default function PrisonerList() {
   }, [prisoners]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     const list = prisoners.filter((p) => {
       const code = String(p.displayId || p.id || "").toLowerCase();
       const fullName = `${p.firstName} ${p.lastName}`.toLowerCase();
@@ -117,7 +120,7 @@ export default function PrisonerList() {
     });
   }, [
     prisoners,
-    query,
+    debouncedQuery,
     caseFilter,
     statusFilter,
     classFilter,
@@ -353,7 +356,15 @@ export default function PrisonerList() {
             </tr>
           </thead>
           <tbody>
-            {paginated.length === 0 ? (
+            {loading && prisoners.length === 0 ? (
+              <TableSkeleton rows={8} cols={8} />
+            ) : error && prisoners.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: "center", padding: "32px", color: "#B3261E" }}>
+                  {error}
+                </td>
+              </tr>
+            ) : paginated.length === 0 ? (
               <tr>
                 <td colSpan={8} style={{ textAlign: "center", padding: "32px" }}>
                   No prisoner records match your current search or filters.

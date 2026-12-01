@@ -11,9 +11,11 @@ import {
   Building2,
   ArrowUpRight,
   X,
+  LogOut,
 } from "lucide-react";
 import { EMPLOYEE_NAV_ITEMS } from "../constants/navigation";
 import { usePrisoners } from "../data/PrisonerContext";
+import { clearStoredSession } from "../../services/wbcApi";
 
 const THEME_STORAGE_KEY = "wbc_employee_theme";
 
@@ -371,6 +373,19 @@ function ProfileMenu({ officer, initials }) {
             <UserCircle size={16} aria-hidden="true" />
             My Profile
           </Link>
+          <button
+            type="button"
+            role="menuitem"
+            className="e-menu-item is-danger"
+            onClick={() => {
+              setOpen(false);
+              clearStoredSession();
+              window.location.replace("/");
+            }}
+          >
+            <LogOut size={16} aria-hidden="true" />
+            Sign Out
+          </button>
         </div>
       )}
     </div>

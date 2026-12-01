@@ -46,6 +46,52 @@ public sealed class CellEligibilityAndFallbackService
         return occupantGenders.Any(g => NormalizeGender(g) != mine);
     }
 
+    public static string? NormalizeDesignatedGender(string? gender)
+    {
+        var v = (gender ?? string.Empty).Trim().ToLowerInvariant();
+        if (v is "f" or "female") return "Female";
+        if (v is "m" or "male") return "Male";
+        return null;
+    }
+
+    public static string? ParseCellGender(string? cellType)
+    {
+        var v = (cellType ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(v)) return null;
+        if (v == "f" || v.Contains("female")) return "Female";
+        if (v == "m" || v.Contains("male")) return "Male";
+        return null;
+    }
+
+    public static string? ApplyCellGenderToCellType(string? cellType, string? gender)
+    {
+        var canonicalGender = NormalizeDesignatedGender(gender);
+        var cleaned = System.Text.RegularExpressions.Regex
+            .Replace(
+                (cellType ?? string.Empty).Trim(),
+                @"\s*\((?:Male|Female)\)\s*$",
+                string.Empty,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            .Trim();
+
+        if (canonicalGender == null)
+        {
+            return string.IsNullOrWhiteSpace(cleaned) ? null : cleaned;
+        }
+
+        if (string.IsNullOrWhiteSpace(cleaned) ||
+            cleaned.Equals("Standard", StringComparison.OrdinalIgnoreCase) ||
+            cleaned.Equals("General", StringComparison.OrdinalIgnoreCase) ||
+            cleaned.Equals("Male", StringComparison.OrdinalIgnoreCase) ||
+            cleaned.Equals("Female", StringComparison.OrdinalIgnoreCase))
+        {
+            return canonicalGender;
+        }
+
+        var combined = $"{cleaned} ({canonicalGender})";
+        return combined.Length <= 50 ? combined : canonicalGender;
+    }
+
     public async Task<(bool Ok, string? Error, bool IsTransfer, AnonymizedPrisonerFact? PrisonerFact, List<CandidateCellFact> Candidates)>
         LoadEligibleAsync(int prisonerId, CancellationToken ct = default)
     {
@@ -113,7 +159,12 @@ public sealed class CellEligibilityAndFallbackService
             if (c.Capacity <= 0 || occIds.Count >= c.Capacity)
                 continue;
 
-            // Hard rule: never mix genders in one cell
+            // Hard rule: designated cell gender and current occupants must match prisoner gender
+            var cellGender = ParseCellGender(c.CellType);
+            if (cellGender != null &&
+                !string.Equals(NormalizeGender(p.Gender), NormalizeGender(cellGender), StringComparison.OrdinalIgnoreCase))
+                continue;
+
             if (HasGenderConflict(p.Gender, occIds.Select(id => genderById.GetValueOrDefault(id))))
                 continue;
 

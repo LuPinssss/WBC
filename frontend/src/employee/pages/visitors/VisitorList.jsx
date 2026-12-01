@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Search, Eye, Pencil, UserX, RefreshCw } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
+import { TableSkeleton } from "../../components/Skeleton";
+import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
 
 const PAGE_SIZE = 10;
 
@@ -24,13 +26,14 @@ export default function VisitorList() {
   } = useVisitors();
 
   const [query, setQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(query, 180);
   const [statusFilter, setStatusFilter] = useState("All");
   const [page, setPage] = useState(1);
   const [actionMsg, setActionMsg] = useState("");
   const [actionErr, setActionErr] = useState("");
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = debouncedQuery.trim().toLowerCase();
     return visitors.filter((v) => {
       const matchesQuery =
         !q ||
@@ -43,7 +46,7 @@ export default function VisitorList() {
         String(v.verificationStatus).toLowerCase() === statusFilter.toLowerCase();
       return matchesQuery && matchesStatus;
     });
-  }, [visitors, query, statusFilter]);
+  }, [visitors, debouncedQuery, statusFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -158,12 +161,8 @@ export default function VisitorList() {
             </tr>
           </thead>
           <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={5} style={{ textAlign: "center", padding: 32 }}>
-                  Loading visitors...
-                </td>
-              </tr>
+            {loading && visitors.length === 0 ? (
+              <TableSkeleton rows={8} cols={5} />
             ) : paginated.length === 0 ? (
               <tr>
                 <td colSpan={5} style={{ textAlign: "center", padding: 32 }}>

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
 using WBC.api.Services;
 using WBC.api.Data;
+using WBC.api.Models.DTOs;
 using WBC.api.Models.DTOs.Auth;
 using WBC.api.Models.Entities;
 
@@ -444,6 +445,40 @@ public class AuthController : ControllerBase
         return Ok(new
         {
             message = "Password has been reset successfully. You can now sign in."
+        });
+    }
+
+    // CURRENT USER PROFILE
+    [Authorize]
+    [HttpGet("me")]
+    public async Task<ActionResult<UserResponseDto>> GetCurrentUser()
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!int.TryParse(userIdClaim, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var existingUser = await _context.users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .FirstOrDefaultAsync(u => u.UserID == userId);
+
+        if (existingUser == null)
+        {
+            return NotFound(new { message = "User account not found." });
+        }
+
+        return Ok(new UserResponseDto
+        {
+            UserID = existingUser.UserID,
+            RoleID = existingUser.RoleID,
+            RoleName = existingUser.Role?.RoleName ?? string.Empty,
+            FirstName = existingUser.FirstName,
+            LastName = existingUser.LastName,
+            Email = existingUser.Email,
+            IsActive = existingUser.IsActive,
+            CreatedAt = existingUser.CreatedAt
         });
     }
 

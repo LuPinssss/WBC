@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowLeft, Building2, Layers, ChevronRight } from "lucide-react";
 import { usePrisoners } from "../../data/PrisonerContext";
-import { getTankClass } from "./CellList";
+import { getTankClass, renderCellGenderBadge } from "./CellList";
 
 function FormatDelta({ value, suffix = "" }) {
   const num = Number(value || 0);
@@ -354,7 +354,10 @@ export default function CellOccupancy() {
                       </span>
                     </div>
                     <div>
-                      <div style={{ fontWeight: 600 }}>{c.id}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 600 }}>{c.displayId || c.id}</span>
+                        {renderCellGenderBadge(c.gender)}
+                      </div>
                       <div style={{ fontSize: "14px" }}>{c.name}</div>
                       <div className="e-soft" style={{ fontSize: "12px" }}>
                         {secLabel} • {c.status}

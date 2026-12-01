@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
+using System.Text.RegularExpressions;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
@@ -12,7 +13,7 @@ namespace WBC.api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Super Admin,Administrator,Personnel")]
+[Authorize]
 public class PrisonersController : ControllerBase
 {
     private readonly WbcDbContext _context;
@@ -84,6 +85,7 @@ public class PrisonersController : ControllerBase
     }
 
     // GET: api/prisoners
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpGet]
     public async Task<ActionResult<IEnumerable<PrisonerResponseDto>>>
         GetPrisoners()
@@ -98,6 +100,7 @@ public class PrisonersController : ControllerBase
     }
 
     // GET: api/prisoners/{id}
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpGet("{id}")]
     public async Task<ActionResult<PrisonerResponseDto>>
         GetPrisonerById(int id)
@@ -115,7 +118,136 @@ public class PrisonersController : ControllerBase
         return Ok(_mapper.Map<PrisonerResponseDto>(prisoner));
     }
 
+    public sealed class VerifyPrisonerRequestDto
+    {
+        public string FullName { get; set; } = string.Empty;
+        public string? InmateNumber { get; set; }
+        public string? DateOfBirth { get; set; }
+    }
+
+    private static string NormalizeFullName(string? value)
+    {
+        return string.Join(
+            ' ',
+            (value ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        ).ToLowerInvariant();
+    }
+
+    // POST: api/prisoners/verify
+    // Privacy-safe prisoner verification for visitor portal: requires FullName + (InmateNumber or DateOfBirth)
+    // and strictly matches Active prisoner records only.
+    [Authorize(Roles = "Visitor,Super Admin,Administrator,Personnel")]
+    [HttpPost("verify")]
+    public async Task<IActionResult> VerifyPrisonerForVisit(VerifyPrisonerRequestDto dto)
+    {
+        var normalizedInputName = NormalizeFullName(dto.FullName);
+        if (string.IsNullOrWhiteSpace(normalizedInputName))
+        {
+            return BadRequest(new { message = "Prisoner's full name is required." });
+        }
+
+        var hasInmateNumber = !string.IsNullOrWhiteSpace(dto.InmateNumber);
+        var hasDob = !string.IsNullOrWhiteSpace(dto.DateOfBirth);
+
+        if (!hasInmateNumber && !hasDob)
+        {
+            return BadRequest(new
+            {
+                message = "Please provide an inmate number or date of birth to verify the prisoner."
+            });
+        }
+
+        IQueryable<prisoner> query = _context.prisoners
+            .AsNoTracking()
+            .Where(p => p.Status == "Active");
+
+        int? expectedYear = null;
+
+        if (hasInmateNumber)
+        {
+            var raw = dto.InmateNumber!.Trim();
+            int? parsedId = null;
+
+            if (int.TryParse(raw, out var directId) && directId > 0)
+            {
+                parsedId = directId;
+            }
+            else
+            {
+                var fullFormat = Regex.Match(raw, @"^P-(\d{4})-(\d+)$", RegexOptions.IgnoreCase);
+                if (fullFormat.Success &&
+                    int.TryParse(fullFormat.Groups[1].Value, out var yearVal) &&
+                    int.TryParse(fullFormat.Groups[2].Value, out var idVal) &&
+                    idVal > 0)
+                {
+                    expectedYear = yearVal;
+                    parsedId = idVal;
+                }
+                else
+                {
+                    var shortFormat = Regex.Match(raw, @"^(?:P|PR)-?(\d+)$", RegexOptions.IgnoreCase);
+                    if (shortFormat.Success &&
+                        int.TryParse(shortFormat.Groups[1].Value, out var shortId) &&
+                        shortId > 0)
+                    {
+                        parsedId = shortId;
+                    }
+                }
+            }
+
+            if (parsedId == null)
+            {
+                return NotFound(new
+                {
+                    message = "No matching Active prisoner was found. Check the full name and inmate number."
+                });
+            }
+
+            query = query.Where(p => p.PrisonerID == parsedId.Value);
+        }
+        else if (hasDob)
+        {
+            if (!DateOnly.TryParse(dto.DateOfBirth!.Trim(), out var parsedDob))
+            {
+                return BadRequest(new { message = "Please enter a valid date of birth (YYYY-MM-DD)." });
+            }
+
+            query = query.Where(p => p.DateOfBirth == parsedDob);
+        }
+
+        var candidates = await query.ToListAsync();
+
+        var match = candidates.FirstOrDefault(p =>
+        {
+            if (expectedYear.HasValue && p.AdmissionDate.Year != expectedYear.Value)
+                return false;
+
+            var legalFull = NormalizeFullName($"{p.FirstName} {p.LastName}");
+            return legalFull == normalizedInputName;
+        });
+
+        if (match == null)
+        {
+            return NotFound(new
+            {
+                message = "No matching Active prisoner was found. Please verify the prisoner's full name and inmate number or date of birth."
+            });
+        }
+
+        var idDigits = match.PrisonerID.ToString().PadLeft(2, '0');
+        var maskedSuffix = idDigits[^2..];
+
+        return Ok(new
+        {
+            prisonerID = match.PrisonerID,
+            fullName = $"{match.FirstName} {match.LastName}".Trim(),
+            maskedId = $"P-{match.AdmissionDate.Year}-••••{maskedSuffix}",
+            status = match.Status
+        });
+    }
+
     // POST: api/prisoners
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPost]
     public async Task<ActionResult<PrisonerResponseDto>>
         CreatePrisoner(CreatePrisonerDto newPrisoner)
@@ -170,6 +302,7 @@ public class PrisonersController : ControllerBase
     }
 
     // PUT: api/prisoners/{id}
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}")]
     public async Task<ActionResult<PrisonerResponseDto>>
         UpdatePrisoner(int id, UpdatePrisonerDto updatedPrisoner)
@@ -233,6 +366,7 @@ public class PrisonersController : ControllerBase
 
     // DELETE: api/prisoners/{id}
     // Soft deactivation only. No physical deletion.
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpDelete("{id}")]
     public async Task<IActionResult> DeletePrisoner(int id)
     {

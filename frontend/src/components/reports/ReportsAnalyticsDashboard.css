@@ -775,8 +775,31 @@
   .bi-bar-fill,
   .bi-col-fill,
   .bi-spin,
-  .bi-legend-item {
+  .bi-legend-item,
+  .bi-skeleton {
     transition: none;
     animation: none;
+  }
+}
+
+.bi-skeleton {
+  display: inline-block;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    rgba(26, 35, 126, 0.08) 25%,
+    rgba(26, 35, 126, 0.16) 50%,
+    rgba(26, 35, 126, 0.08) 75%
+  );
+  background-size: 200% 100%;
+  animation: biSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+@keyframes biSkeletonShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
   }
 }

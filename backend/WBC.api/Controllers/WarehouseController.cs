@@ -130,10 +130,10 @@ public class WarehouseController : ControllerBase
                 etl
             });
         }
-        catch (MySqlException ex)
+        catch (Exception ex) when (ex is MySqlException || ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException)
         {
             _logger.LogError(ex, "Warehouse query failed.");
-            return StatusCode(503, new { message = "The data warehouse is unavailable or the BI account lacks permission." });
+            return StatusCode(503, new { message = DescribeFailure(ex) });
         }
     }
 
@@ -167,18 +167,38 @@ public class WarehouseController : ControllerBase
                 etl
             });
         }
-        catch (MySqlException ex)
+        catch (Exception ex) when (ex is MySqlException || ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException)
         {
             _logger.LogError(ex, "Warehouse ETL status check failed.");
             return Ok(new
             {
                 connected = false,
-                message = "The data warehouse is unavailable or the BI account lacks permission.",
+                message = DescribeFailure(ex),
                 checkedAtUtc = DateTime.UtcNow,
                 etl = Array.Empty<object>()
             });
         }
     }
+
+    // Turns a connection/query failure into a message that tells the operator what to fix,
+    // without echoing the server's raw error text (it can contain host/user details).
+    private static string DescribeFailure(Exception ex) => ex switch
+    {
+        MySqlException { Number: 1045 } =>
+            "The data warehouse rejected the BI account's username or password. Check ConnectionStrings:WbcWarehouse.",
+        MySqlException { Number: 1044 or 1142 or 1143 } =>
+            "The BI account is not allowed to read the data warehouse. Grant it SELECT on the warehouse database.",
+        MySqlException { Number: 1049 } =>
+            "The warehouse database named in ConnectionStrings:WbcWarehouse does not exist (expected wbc_warehouse_restored).",
+        MySqlException { Number: 1146 } =>
+            "A warehouse table is missing (DimPrisoner, DimCell, FactCellAssignment or ETLControl). Run the ETL or restore the warehouse database.",
+        MySqlException =>
+            "Could not reach the data warehouse server. Check that MariaDB is running and the host and port in ConnectionStrings:WbcWarehouse are correct.",
+        ArgumentException =>
+            "ConnectionStrings:WbcWarehouse is not a valid connection string.",
+        _ =>
+            "The data warehouse is unavailable."
+    };
 
     private static Task<List<Dictionary<string, object?>>> GetEtlAsync(
         MySqlConnection connection, CancellationToken cancellationToken) =>

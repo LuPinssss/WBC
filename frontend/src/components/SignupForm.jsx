@@ -108,7 +108,7 @@ export default function SignupForm({ onSwitchMode }) {
 
       setMessage({
         type: "ok",
-        text: "Registration successful! Your visitor ID is pending verification. You may log in once your account is eligible.",
+        text: "Registration successful! Your account is pending verification by a Super Admin. You can log in once it has been approved.",
       });
 
       setValues(INITIAL_VALUES);

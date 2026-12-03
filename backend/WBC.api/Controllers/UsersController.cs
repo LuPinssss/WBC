@@ -45,6 +45,7 @@ public class UsersController : ControllerBase
         var users = await _context.users
             .AsNoTracking()
             .Include(u => u.Role)
+            .Include(u => u.visitor)
             .OrderBy(u => u.LastName)
             .ToListAsync();
 
@@ -58,6 +59,7 @@ public class UsersController : ControllerBase
         var existingUser = await _context.users
             .AsNoTracking()
             .Include(u => u.Role)
+            .Include(u => u.visitor)
             .FirstOrDefaultAsync(u => u.UserID == id);
 
         if (existingUser == null)
@@ -162,6 +164,7 @@ public class UsersController : ControllerBase
     {
         var existingUser = await _context.users
             .Include(u => u.Role)
+            .Include(u => u.visitor)
             .FirstOrDefaultAsync(u => u.UserID == id);
 
         if (existingUser == null)
@@ -241,6 +244,78 @@ public class UsersController : ControllerBase
             throw;
         }
     }
+
+    // PATCH: api/Users/5/activate
+    // Approves a pending account or restores a deactivated one. For a Visitor
+    // whose ID check is still Pending, this also marks the visitor Verified,
+    // because the Super Admin is approving the account.
+    [HttpPatch("{id}/activate")]
+    public async Task<IActionResult> ActivateUser(int id)
+    {
+        var existingUser = await _context.users
+            .Include(u => u.visitor)
+            .FirstOrDefaultAsync(u => u.UserID == id);
+
+        if (existingUser == null)
+            return NotFound(new { message = "User not found." });
+
+        if (existingUser.IsActive == true)
+        {
+            return BadRequest(new
+            {
+                message = "User is already active."
+            });
+        }
+
+        await using var transaction =
+            await _context.Database.BeginTransactionAsync();
+
+        try
+        {
+            existingUser.IsActive = true;
+            existingUser.FailedLoginAttempts = 0;
+            existingUser.LockoutEnd = null;
+
+            var approvedVisitor = false;
+
+            if (existingUser.visitor != null &&
+                string.Equals(existingUser.visitor.VerificationStatus,
+                    "Pending", StringComparison.OrdinalIgnoreCase))
+            {
+                existingUser.visitor.VerificationStatus = "Verified";
+                approvedVisitor = true;
+            }
+
+            await _context.SaveChangesAsync();
+
+            await _auditLogService.LogAsync(
+                GetCurrentUserID(),
+                "ACTIVATE",
+                "User",
+                existingUser.UserID,
+                approvedVisitor
+                    ? $"Activated and verified visitor account: {existingUser.Email}"
+                    : $"Activated user account: {existingUser.Email}"
+            );
+
+            await transaction.CommitAsync();
+
+            return Ok(new
+            {
+                message = "User activated successfully."
+            });
+        }
+        catch
+        {
+            await transaction.RollbackAsync();
+            throw;
+        }
+    }
+
+    // PATCH: api/Users/5/deactivate
+    [HttpPatch("{id}/deactivate")]
+    public Task<IActionResult> DeactivateUserPatch(int id) =>
+        DeactivateUser(id);
 
     // DELETE: api/Users/5
     [HttpDelete("{id}")]

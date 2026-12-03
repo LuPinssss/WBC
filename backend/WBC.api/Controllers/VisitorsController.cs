@@ -281,6 +281,7 @@ public class VisitorsController : ControllerBase
         }
 
         var visitor = await _context.visitors
+            .Include(v => v.User)
             .FirstOrDefaultAsync(v => v.VisitorID == id);
 
         if (visitor == null)
@@ -288,6 +289,20 @@ public class VisitorsController : ControllerBase
 
         var oldStatus = visitor.VerificationStatus;
         visitor.VerificationStatus = canonical;
+
+        // New registrations start inactive; verifying the visitor approves the
+        // account so they can sign in.
+        var activatedAccount = false;
+        if (canonical == "Verified" &&
+            visitor.User != null &&
+            visitor.User.IsActive != true)
+        {
+            visitor.User.IsActive = true;
+            visitor.User.FailedLoginAttempts = 0;
+            visitor.User.LockoutEnd = null;
+            activatedAccount = true;
+        }
+
         await _context.SaveChangesAsync();
 
         await _auditLogService.LogAsync(
@@ -295,7 +310,8 @@ public class VisitorsController : ControllerBase
             "VERIFY_VISITOR",
             "Visitor",
             visitor.VisitorID,
-            $"Updated visitor verification status from '{oldStatus}' to '{canonical}'."
+            $"Updated visitor verification status from '{oldStatus}' to '{canonical}'." +
+            (activatedAccount ? " Visitor account activated." : string.Empty)
         );
 
         return Ok(_mapper.Map<VisitorResponseDto>(visitor));

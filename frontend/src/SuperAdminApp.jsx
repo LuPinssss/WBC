@@ -279,6 +279,7 @@ export default function SuperAdminApp() {
           currentUser={user}
           globalSearch={globalSearch}
           refreshSignal={refreshSignal}
+          onDataChanged={() => setRefreshSignal((s) => s + 1)}
         />
       );
     }
@@ -318,6 +319,7 @@ export default function SuperAdminApp() {
           subView={activeRoute}
           globalSearch={globalSearch}
           refreshSignal={refreshSignal}
+          onDataChanged={() => setRefreshSignal((s) => s + 1)}
         />
       );
     }
@@ -327,6 +329,7 @@ export default function SuperAdminApp() {
           subView={activeRoute}
           globalSearch={globalSearch}
           refreshSignal={refreshSignal}
+          onDataChanged={() => setRefreshSignal((s) => s + 1)}
         />
       );
     }

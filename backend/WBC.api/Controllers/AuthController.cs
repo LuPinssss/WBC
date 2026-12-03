@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text.Json;
 using MySqlConnector;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -29,6 +30,13 @@ public class ResetPasswordDto
     public string NewPassword { get; set; } = string.Empty;
 }
 
+public class ChangePasswordDto
+{
+    public string CurrentPassword { get; set; } = string.Empty;
+    public string NewPassword { get; set; } = string.Empty;
+    public string? ConfirmPassword { get; set; }
+}
+
 public sealed record PasswordResetEntry(int UserId, string Token);
 
 [ApiController]
@@ -40,19 +48,22 @@ public class AuthController : ControllerBase
     private readonly IConfiguration _configuration;
     private readonly IEncryptionService _encryptionService;
     private readonly IMemoryCache _cache;
+    private readonly AuditLogService _auditLogService;
 
     public AuthController(
         WbcDbContext context,
         IPasswordHasher<user> passwordHasher,
         IConfiguration configuration,
         IEncryptionService encryptionService,
-        IMemoryCache cache)
+        IMemoryCache cache,
+        AuditLogService auditLogService)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
         _encryptionService = encryptionService;
         _cache = cache;
+        _auditLogService = auditLogService;
     }
 
     // REGISTER VISITOR
@@ -152,10 +163,10 @@ public class AuthController : ControllerBase
             await transaction.CommitAsync();
 
             // The account is inactive, so no token is issued. The visitor can
-            // sign in once a Super Admin verifies the account.
+            // sign in once an Administrator or Super Admin verifies the account.
             return Ok(new
             {
-                message = "Registration successful. Your account is pending verification by a Super Admin. You can sign in once it has been approved.",
+                message = "Registration successful. Your account is pending verification by an Administrator or Super Admin. You can sign in once it has been approved.",
                 requiresApproval = true,
                 userID = newUser.UserID,
                 email = newUser.Email,
@@ -255,11 +266,13 @@ public class AuthController : ControllerBase
 
                 if (inactivePasswordCheck != PasswordVerificationResult.Failed)
                 {
-                    var verificationStatus = await _context.visitors
+                    var visitorRow = await _context.visitors
                         .AsNoTracking()
                         .Where(v => v.UserID == existingUser.UserID)
-                        .Select(v => v.VerificationStatus)
+                        .Select(v => new { v.VisitorID, v.VerificationStatus })
                         .FirstOrDefaultAsync();
+
+                    var verificationStatus = visitorRow?.VerificationStatus;
 
                     if (string.Equals(verificationStatus, "Pending",
                             StringComparison.OrdinalIgnoreCase))
@@ -267,17 +280,36 @@ public class AuthController : ControllerBase
                         return StatusCode(403, new
                         {
                             code = "ACCOUNT_PENDING_APPROVAL",
-                            message = "Your account is pending verification by a Super Admin. You can sign in once it has been approved."
+                            message = "Your account is pending verification by an Administrator or Super Admin. You can sign in once it has been approved."
                         });
                     }
 
                     if (string.Equals(verificationStatus, "Rejected",
                             StringComparison.OrdinalIgnoreCase))
                     {
+                        string? rejectionReason = null;
+                        if (visitorRow != null)
+                        {
+                            var rejectLog = await _context.auditlogs
+                                .AsNoTracking()
+                                .Where(a => a.EntityName == "Visitor" &&
+                                            a.EntityID == visitorRow.VisitorID &&
+                                            (a.Action == "VERIFY_VISITOR" || a.Action == "REJECT_VISITOR"))
+                                .OrderByDescending(a => a.CreatedAt)
+                                .ThenByDescending(a => a.AuditLogID)
+                                .Select(a => a.Description)
+                                .FirstOrDefaultAsync();
+
+                            rejectionReason = ExtractRejectionReason(rejectLog);
+                        }
+
                         return StatusCode(403, new
                         {
                             code = "ACCOUNT_REJECTED",
-                            message = "Your account verification was not approved. Please contact facility staff."
+                            reason = rejectionReason,
+                            message = string.IsNullOrWhiteSpace(rejectionReason)
+                                ? "Your account verification was not approved. Please contact facility staff."
+                                : $"Your account verification was not approved. Reason: {rejectionReason}"
                         });
                     }
                 }
@@ -526,8 +558,142 @@ public class AuthController : ControllerBase
             LastName = existingUser.LastName,
             Email = existingUser.Email,
             IsActive = existingUser.IsActive,
+            FailedLoginAttempts = existingUser.FailedLoginAttempts,
+            LockoutEnd = existingUser.LockoutEnd,
             CreatedAt = existingUser.CreatedAt
         });
+    }
+
+    // CHANGE PASSWORD (authenticated user)
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword(ChangePasswordDto dto)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!int.TryParse(userIdClaim, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.CurrentPassword) ||
+            string.IsNullOrWhiteSpace(dto.NewPassword))
+        {
+            return BadRequest(new
+            {
+                message = "Current password and new password are required."
+            });
+        }
+
+        if (dto.ConfirmPassword != null &&
+            !string.Equals(dto.NewPassword, dto.ConfirmPassword, StringComparison.Ordinal))
+        {
+            return BadRequest(new
+            {
+                message = "New password and confirmation do not match."
+            });
+        }
+
+        if (!IsStrongPassword(dto.NewPassword, out var passwordError))
+        {
+            return BadRequest(new { message = passwordError });
+        }
+
+        var existingUser = await _context.users
+            .FirstOrDefaultAsync(u => u.UserID == userId);
+
+        if (existingUser == null)
+        {
+            return NotFound(new { message = "User account not found." });
+        }
+
+        if (existingUser.IsActive != true)
+        {
+            return Forbid();
+        }
+
+        var verifyCurrent = _passwordHasher.VerifyHashedPassword(
+            existingUser,
+            existingUser.PasswordHash,
+            dto.CurrentPassword
+        );
+
+        if (verifyCurrent == PasswordVerificationResult.Failed)
+        {
+            return BadRequest(new
+            {
+                message = "Current password is incorrect."
+            });
+        }
+
+        if (string.Equals(dto.CurrentPassword, dto.NewPassword, StringComparison.Ordinal))
+        {
+            return BadRequest(new
+            {
+                message = "New password must be different from your current password."
+            });
+        }
+
+        existingUser.PasswordHash = _passwordHasher.HashPassword(
+            existingUser,
+            dto.NewPassword
+        );
+        existingUser.FailedLoginAttempts = 0;
+        existingUser.LockoutEnd = null;
+
+        await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            userId,
+            "CHANGE_PASSWORD",
+            "User",
+            userId,
+            $"User changed account password: {existingUser.Email}"
+        );
+
+        return Ok(new
+        {
+            message = "Password changed successfully."
+        });
+    }
+
+    private static bool IsStrongPassword(string password, out string error)
+    {
+        if (string.IsNullOrEmpty(password) || password.Length < 8 || password.Length > 128)
+        {
+            error = "Password must contain between 8 and 128 characters.";
+            return false;
+        }
+
+        if (!password.Any(char.IsUpper) ||
+            !password.Any(char.IsLower) ||
+            !password.Any(char.IsDigit) ||
+            !password.Any(ch => !char.IsLetterOrDigit(ch)))
+        {
+            error = "Password must include uppercase, lowercase, a number, and a special character.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    private static string? ExtractRejectionReason(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(description);
+            if (doc.RootElement.TryGetProperty("reason", out var el))
+            {
+                var r = el.GetString();
+                if (!string.IsNullOrWhiteSpace(r)) return r.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON audit entries
+        }
+        return null;
     }
 
     // GENERATE JWT

@@ -72,6 +72,15 @@ export function VisitationProvider({ children }) {
 
   const deriveRejectionReason = useCallback(
     (appt, visitor, prisoner) => {
+      const serverReason = appt.rejectionReason ?? appt.RejectionReason;
+      if (serverReason) {
+        return {
+          reason: serverReason,
+          source: "Recorded Officer Reason",
+          ruleCode: "MANUAL_ADMIN_REJECTION",
+          rejectedAt: appt.approvedAt || appt.createdAt || "",
+        };
+      }
       const idKey = String(appt.appointmentID ?? appt.AppointmentID ?? appt.id);
       const saved = rejectionNotes[idKey];
       if (saved?.reason) {
@@ -245,6 +254,9 @@ export function VisitationProvider({ children }) {
       const approveFlag = decision === "Approved";
       await apiRequest(`/api/VisitAppointments/${id}/decision?approve=${approveFlag}`, {
         method: "PUT",
+        body: JSON.stringify(
+          approveFlag ? {} : { reason: cleanReason, remarks: cleanReason }
+        ),
       });
 
       if (decision === "Rejected") {

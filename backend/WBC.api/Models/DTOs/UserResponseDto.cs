@@ -12,5 +12,7 @@ public class UserResponseDto
 
     // Only set for Visitor accounts: Pending, Verified, or Rejected.
     public string? VerificationStatus { get; set; }
+    public int FailedLoginAttempts { get; set; }
+    public DateTime? LockoutEnd { get; set; }
     public DateTime CreatedAt { get; set; }
 }

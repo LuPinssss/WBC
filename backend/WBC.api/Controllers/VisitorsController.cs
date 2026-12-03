@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using AutoMapper;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -51,9 +52,16 @@ public class VisitorsController : ControllerBase
     [HttpGet]
     public async Task<ActionResult<IEnumerable<VisitorResponseDto>>> GetVisitors()
     {
-        var visitors = await _context.visitors.ToListAsync();
+        var visitors = await _context.visitors
+            .AsNoTracking()
+            .Include(v => v.User)
+            .OrderByDescending(v => v.CreatedAt)
+            .ToListAsync();
 
-        return Ok(_mapper.Map<IEnumerable<VisitorResponseDto>>(visitors));
+        var dtos = _mapper.Map<List<VisitorResponseDto>>(visitors);
+        await AttachRejectionReasonsAsync(dtos);
+
+        return Ok(dtos);
     }
 
     // GET: api/Visitors/me
@@ -69,12 +77,16 @@ public class VisitorsController : ControllerBase
 
         var visitor = await _context.visitors
             .AsNoTracking()
+            .Include(v => v.User)
             .FirstOrDefaultAsync(v => v.UserID == currentUserID.Value);
 
         if (visitor == null)
             return NotFound(new { message = "Visitor profile not found." });
 
-        return Ok(_mapper.Map<VisitorResponseDto>(visitor));
+        var dto = _mapper.Map<VisitorResponseDto>(visitor);
+        await AttachRejectionReasonsAsync(new List<VisitorResponseDto> { dto });
+
+        return Ok(dto);
     }
 
     // GET: api/Visitors/5
@@ -83,7 +95,10 @@ public class VisitorsController : ControllerBase
     [HttpGet("{id}")]
     public async Task<ActionResult<VisitorResponseDto>> GetVisitor(int id)
     {
-        var visitor = await _context.visitors.FindAsync(id);
+        var visitor = await _context.visitors
+            .AsNoTracking()
+            .Include(v => v.User)
+            .FirstOrDefaultAsync(v => v.VisitorID == id);
 
         if (visitor == null)
             return NotFound(new { message = "Visitor not found." });
@@ -97,7 +112,10 @@ public class VisitorsController : ControllerBase
                 return Forbid();
         }
 
-        return Ok(_mapper.Map<VisitorResponseDto>(visitor));
+        var dto = _mapper.Map<VisitorResponseDto>(visitor);
+        await AttachRejectionReasonsAsync(new List<VisitorResponseDto> { dto });
+
+        return Ok(dto);
     }
 
     // GET: api/Visitors/5/verification-id
@@ -253,11 +271,12 @@ public class VisitorsController : ControllerBase
     public sealed class UpdateVisitorVerificationDto
     {
         public string Status { get; set; } = string.Empty;
+        public string? Reason { get; set; }
     }
 
     // PUT: api/Visitors/5/verification
-    // Staff/Admin updates a visitor's verification status (Pending, Verified, Rejected).
-    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
+    // Super Admin or Administrator updates a visitor's verification status (Pending, Verified, Rejected).
+    [Authorize(Roles = "Super Admin,Administrator")]
     [HttpPut("{id}/verification")]
     public async Task<ActionResult<VisitorResponseDto>> UpdateVisitorVerification(
         int id,
@@ -267,6 +286,7 @@ public class VisitorsController : ControllerBase
         string? canonical = normalized.ToLowerInvariant() switch
         {
             "verified" => "Verified",
+            "approved" => "Verified",
             "pending" => "Pending",
             "rejected" => "Rejected",
             _ => null
@@ -280,6 +300,15 @@ public class VisitorsController : ControllerBase
             });
         }
 
+        var cleanReason = (dto.Reason ?? string.Empty).Trim();
+        if (canonical == "Rejected" && string.IsNullOrWhiteSpace(cleanReason))
+        {
+            return BadRequest(new
+            {
+                message = "A rejection reason is required when rejecting a visitor account."
+            });
+        }
+
         var visitor = await _context.visitors
             .Include(v => v.User)
             .FirstOrDefaultAsync(v => v.VisitorID == id);
@@ -290,10 +319,12 @@ public class VisitorsController : ControllerBase
         var oldStatus = visitor.VerificationStatus;
         visitor.VerificationStatus = canonical;
 
-        // New registrations start inactive; verifying the visitor approves the
-        // account so they can sign in.
+        // New registrations start inactive; verifying a Pending/Rejected visitor
+        // approves the account so they can sign in and book appointments.
         var activatedAccount = false;
         if (canonical == "Verified" &&
+            (string.Equals(oldStatus, "Pending", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(oldStatus, "Rejected", StringComparison.OrdinalIgnoreCase)) &&
             visitor.User != null &&
             visitor.User.IsActive != true)
         {
@@ -305,16 +336,90 @@ public class VisitorsController : ControllerBase
 
         await _context.SaveChangesAsync();
 
+        var auditDescription = JsonSerializer.Serialize(new
+        {
+            oldStatus,
+            newStatus = canonical,
+            reason = canonical == "Rejected" ? cleanReason : null,
+            activatedAccount
+        });
+
         await _auditLogService.LogAsync(
             GetCurrentUserID(),
             "VERIFY_VISITOR",
             "Visitor",
             visitor.VisitorID,
-            $"Updated visitor verification status from '{oldStatus}' to '{canonical}'." +
-            (activatedAccount ? " Visitor account activated." : string.Empty)
+            auditDescription
         );
 
-        return Ok(_mapper.Map<VisitorResponseDto>(visitor));
+        var response = _mapper.Map<VisitorResponseDto>(visitor);
+        if (canonical == "Rejected")
+        {
+            response.RejectionReason = cleanReason;
+        }
+
+        return Ok(response);
+    }
+
+    private async Task AttachRejectionReasonsAsync(List<VisitorResponseDto> dtos)
+    {
+        var rejectedIds = dtos
+            .Where(d => string.Equals(d.VerificationStatus, "Rejected", StringComparison.OrdinalIgnoreCase))
+            .Select(d => d.VisitorID)
+            .Distinct()
+            .ToList();
+
+        if (rejectedIds.Count == 0) return;
+
+        var logs = await _context.auditlogs
+            .AsNoTracking()
+            .Where(a => a.EntityName == "Visitor" &&
+                        a.EntityID != null &&
+                        rejectedIds.Contains(a.EntityID.Value) &&
+                        (a.Action == "VERIFY_VISITOR" || a.Action == "REJECT_VISITOR"))
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.AuditLogID)
+            .Select(a => new { EntityID = a.EntityID!.Value, a.Description })
+            .ToListAsync();
+
+        var reasonByVisitor = new Dictionary<int, string>();
+        foreach (var log in logs)
+        {
+            if (reasonByVisitor.ContainsKey(log.EntityID)) continue;
+            var reason = ExtractRejectionReason(log.Description);
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                reasonByVisitor[log.EntityID] = reason;
+            }
+        }
+
+        foreach (var dto in dtos)
+        {
+            if (string.Equals(dto.VerificationStatus, "Rejected", StringComparison.OrdinalIgnoreCase) &&
+                reasonByVisitor.TryGetValue(dto.VisitorID, out var reason))
+            {
+                dto.RejectionReason = reason;
+            }
+        }
+    }
+
+    private static string? ExtractRejectionReason(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(description);
+            if (doc.RootElement.TryGetProperty("reason", out var el))
+            {
+                var r = el.GetString();
+                if (!string.IsNullOrWhiteSpace(r)) return r.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON audit descriptions
+        }
+        return null;
     }
 
     // DELETE: api/Visitors/5

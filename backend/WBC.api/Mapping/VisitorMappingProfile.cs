@@ -8,7 +8,13 @@ public class VisitorMappingProfile : Profile
 {
     public VisitorMappingProfile()
     {
-        CreateMap<visitor, VisitorResponseDto>();
+        CreateMap<visitor, VisitorResponseDto>()
+            .ForMember(dest => dest.Email,
+                opt => opt.MapFrom(src => src.User != null ? src.User.Email : null))
+            .ForMember(dest => dest.IsActive,
+                opt => opt.MapFrom(src => src.User != null ? src.User.IsActive : null))
+            .ForMember(dest => dest.RejectionReason,
+                opt => opt.Ignore());
 
         CreateMap<CreateVisitorDto, visitor>()
             .ForMember(dest => dest.VerificationStatus,

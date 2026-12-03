@@ -11,9 +11,14 @@ using WBC.api.Services;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Super Admin")]
+[Authorize(Roles = "Super Admin,Administrator")]
 public class UsersController : ControllerBase
 {
+    public sealed class AdminResetPasswordDto
+    {
+        public string NewPassword { get; set; } = string.Empty;
+    }
+
     private readonly WbcDbContext _context;
     private readonly IMapper _mapper;
     private readonly IPasswordHasher<user> _passwordHasher;
@@ -38,14 +43,72 @@ public class UsersController : ControllerBase
         return int.TryParse(userID, out var id) ? id : null;
     }
 
+    private bool IsSuperAdmin() => User.IsInRole("Super Admin");
+
+    private bool IsAdministratorOnly() =>
+        !IsSuperAdmin() && User.IsInRole("Administrator");
+
+    private static bool IsSuperAdminRole(string? roleName) =>
+        string.Equals(roleName, "Super Admin", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAdminManageableRole(string? roleName) =>
+        string.Equals(roleName, "Personnel", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(roleName, "Visitor", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsStrongPassword(string password, out string error)
+    {
+        if (string.IsNullOrEmpty(password) || password.Length < 8 || password.Length > 128)
+        {
+            error = "Password must contain between 8 and 128 characters.";
+            return false;
+        }
+
+        if (!password.Any(char.IsUpper) ||
+            !password.Any(char.IsLower) ||
+            !password.Any(char.IsDigit) ||
+            !password.Any(ch => !char.IsLetterOrDigit(ch)))
+        {
+            error = "Password must include uppercase, lowercase, a number, and a special character.";
+            return false;
+        }
+
+        error = string.Empty;
+        return true;
+    }
+
+    // GET: api/Users/assignable-roles
+    [HttpGet("assignable-roles")]
+    public async Task<ActionResult<IEnumerable<RoleResponseDto>>> GetAssignableRoles()
+    {
+        var query = _context.roles.AsNoTracking();
+
+        if (IsAdministratorOnly())
+        {
+            query = query.Where(r =>
+                r.RoleName == "Personnel" || r.RoleName == "Visitor");
+        }
+
+        var roles = await query.OrderBy(r => r.RoleID).ToListAsync();
+        return Ok(_mapper.Map<IEnumerable<RoleResponseDto>>(roles));
+    }
+
     // GET: api/Users
     [HttpGet]
     public async Task<ActionResult<IEnumerable<UserResponseDto>>> GetUsers()
     {
-        var users = await _context.users
+        var query = _context.users
             .AsNoTracking()
             .Include(u => u.Role)
             .Include(u => u.visitor)
+            .AsQueryable();
+
+        if (IsAdministratorOnly())
+        {
+            query = query.Where(u =>
+                u.Role.RoleName == "Personnel" || u.Role.RoleName == "Visitor");
+        }
+
+        var users = await query
             .OrderBy(u => u.LastName)
             .ToListAsync();
 
@@ -64,6 +127,14 @@ public class UsersController : ControllerBase
 
         if (existingUser == null)
             return NotFound(new { message = "User not found." });
+
+        if (IsAdministratorOnly() && !IsAdminManageableRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Administrators can only view Personnel and Visitor accounts."
+            });
+        }
 
         return Ok(_mapper.Map<UserResponseDto>(existingUser));
     }
@@ -84,12 +155,9 @@ public class UsersController : ControllerBase
             });
         }
 
-        if (dto.Password.Length < 8)
+        if (!IsStrongPassword(dto.Password, out var passwordError))
         {
-            return BadRequest(new
-            {
-                message = "Password must contain at least 8 characters."
-            });
+            return BadRequest(new { message = passwordError });
         }
 
         var email = dto.Email.Trim().ToLowerInvariant();
@@ -105,11 +173,22 @@ public class UsersController : ControllerBase
             });
         }
 
-        var role = await _context.roles
-            .FirstOrDefaultAsync(r => r.RoleID == dto.RoleID);
+        var role = dto.RoleID > 0
+            ? await _context.roles.FirstOrDefaultAsync(r => r.RoleID == dto.RoleID)
+            : !string.IsNullOrWhiteSpace(dto.RoleName)
+                ? await _context.roles.FirstOrDefaultAsync(r => r.RoleName.ToLower() == dto.RoleName.Trim().ToLower())
+                : null;
 
         if (role == null)
             return BadRequest(new { message = "Invalid RoleID." });
+
+        if (IsAdministratorOnly() && !IsAdminManageableRole(role.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Administrators can only create Personnel or Visitor accounts."
+            });
+        }
 
         var newUser = _mapper.Map<user>(dto);
 
@@ -120,7 +199,7 @@ public class UsersController : ControllerBase
         newUser.Role = role;
         newUser.PasswordHash =
             _passwordHasher.HashPassword(newUser, dto.Password);
-        newUser.IsActive = true;
+        newUser.IsActive = dto.IsActive ?? true;
         newUser.CreatedAt = DateTime.UtcNow;
 
         await using var transaction =
@@ -170,6 +249,36 @@ public class UsersController : ControllerBase
         if (existingUser == null)
             return NotFound(new { message = "User not found." });
 
+        // Protect Super Admin accounts from ordinary User Management modifications.
+        if (IsSuperAdminRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Super Admin accounts are protected and cannot be modified through User Management."
+            });
+        }
+
+        var currentUserID = GetCurrentUserID();
+
+        if (IsAdministratorOnly())
+        {
+            if (currentUserID == id)
+            {
+                return StatusCode(403, new
+                {
+                    message = "Administrators cannot modify their own account through User Management."
+                });
+            }
+
+            if (!IsAdminManageableRole(existingUser.Role?.RoleName))
+            {
+                return StatusCode(403, new
+                {
+                    message = "Administrators can only manage Personnel and Visitor accounts."
+                });
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(dto.FirstName) ||
             string.IsNullOrWhiteSpace(dto.LastName) ||
             string.IsNullOrWhiteSpace(dto.Email))
@@ -194,21 +303,38 @@ public class UsersController : ControllerBase
             });
         }
 
-        var role = await _context.roles
-            .FirstOrDefaultAsync(r => r.RoleID == dto.RoleID);
+        var role = dto.RoleID > 0
+            ? await _context.roles.FirstOrDefaultAsync(r => r.RoleID == dto.RoleID)
+            : !string.IsNullOrWhiteSpace(dto.RoleName)
+                ? await _context.roles.FirstOrDefaultAsync(r => r.RoleName.ToLower() == dto.RoleName.Trim().ToLower())
+                : existingUser.Role;
 
         if (role == null)
             return BadRequest(new { message = "Invalid RoleID." });
 
-        var currentUserID = GetCurrentUserID();
+        if (IsAdministratorOnly() && !IsAdminManageableRole(role.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Administrators can only assign Personnel or Visitor roles."
+            });
+        }
 
-        // Prevent the Super Admin from changing their own role.
+        // Prevent changing a user's own role.
         if (currentUserID == id &&
             existingUser.RoleID != role.RoleID)
         {
             return BadRequest(new
             {
                 message = "You cannot change your own role."
+            });
+        }
+
+        if (dto.IsActive.HasValue && currentUserID == id && !dto.IsActive.Value)
+        {
+            return BadRequest(new
+            {
+                message = "You cannot deactivate your own account."
             });
         }
 
@@ -223,6 +349,22 @@ public class UsersController : ControllerBase
             existingUser.Email = email;
             existingUser.RoleID = role.RoleID;
             existingUser.Role = role;
+
+            if (dto.IsActive.HasValue)
+            {
+                existingUser.IsActive = dto.IsActive.Value;
+                if (dto.IsActive.Value)
+                {
+                    existingUser.FailedLoginAttempts = 0;
+                    existingUser.LockoutEnd = null;
+                }
+            }
+
+            if (existingUser.visitor != null)
+            {
+                existingUser.visitor.FirstName = existingUser.FirstName;
+                existingUser.visitor.LastName = existingUser.LastName;
+            }
 
             await _context.SaveChangesAsync();
 
@@ -248,16 +390,33 @@ public class UsersController : ControllerBase
     // PATCH: api/Users/5/activate
     // Approves a pending account or restores a deactivated one. For a Visitor
     // whose ID check is still Pending, this also marks the visitor Verified,
-    // because the Super Admin is approving the account.
+    // because an Administrator or Super Admin is approving the account.
     [HttpPatch("{id}/activate")]
     public async Task<IActionResult> ActivateUser(int id)
     {
         var existingUser = await _context.users
+            .Include(u => u.Role)
             .Include(u => u.visitor)
             .FirstOrDefaultAsync(u => u.UserID == id);
 
         if (existingUser == null)
             return NotFound(new { message = "User not found." });
+
+        if (IsSuperAdminRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Super Admin accounts are protected and cannot be modified through User Management."
+            });
+        }
+
+        if (IsAdministratorOnly() && !IsAdminManageableRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Administrators can only activate Personnel and Visitor accounts."
+            });
+        }
 
         if (existingUser.IsActive == true)
         {
@@ -322,10 +481,27 @@ public class UsersController : ControllerBase
     public async Task<IActionResult> DeactivateUser(int id)
     {
         var existingUser = await _context.users
+            .Include(u => u.Role)
             .FirstOrDefaultAsync(u => u.UserID == id);
 
         if (existingUser == null)
             return NotFound(new { message = "User not found." });
+
+        if (IsSuperAdminRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Super Admin accounts are protected and cannot be deactivated through User Management."
+            });
+        }
+
+        if (IsAdministratorOnly() && !IsAdminManageableRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Administrators can only deactivate Personnel and Visitor accounts."
+            });
+        }
 
         if (existingUser.IsActive != true)
         {
@@ -374,5 +550,52 @@ public class UsersController : ControllerBase
             await transaction.RollbackAsync();
             throw;
         }
+    }
+
+    // POST: api/Users/5/reset-password
+    [Authorize(Roles = "Super Admin")]
+    [HttpPost("{id}/reset-password")]
+    public async Task<IActionResult> ResetUserPassword(int id, AdminResetPasswordDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.NewPassword))
+        {
+            return BadRequest(new { message = "New password is required." });
+        }
+
+        if (!IsStrongPassword(dto.NewPassword, out var passwordError))
+        {
+            return BadRequest(new { message = passwordError });
+        }
+
+        var existingUser = await _context.users
+            .Include(u => u.Role)
+            .FirstOrDefaultAsync(u => u.UserID == id);
+
+        if (existingUser == null)
+            return NotFound(new { message = "User not found." });
+
+        if (IsSuperAdminRole(existingUser.Role?.RoleName))
+        {
+            return StatusCode(403, new
+            {
+                message = "Super Admin accounts are protected and cannot be modified through User Management."
+            });
+        }
+
+        existingUser.PasswordHash = _passwordHasher.HashPassword(existingUser, dto.NewPassword);
+        existingUser.FailedLoginAttempts = 0;
+        existingUser.LockoutEnd = null;
+
+        await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            GetCurrentUserID(),
+            "RESET_PASSWORD",
+            "User",
+            existingUser.UserID,
+            $"Reset password for user account: {existingUser.Email}"
+        );
+
+        return Ok(new { message = "Password reset successfully." });
     }
 }

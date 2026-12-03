@@ -27,6 +27,7 @@ export default function VisitationManagement({
   subView = "visitation-all",
   globalSearch = "",
   refreshSignal,
+  onDataChanged,
 }) {
   const [appointments, setAppointments] = useState([]);
   const [visitors, setVisitors] = useState([]);
@@ -42,6 +43,7 @@ export default function VisitationManagement({
   const [detailAppt, setDetailAppt] = useState(null);
   const [actionModal, setActionModal] = useState(null);
   const [decisionNote, setDecisionNote] = useState("");
+  const [modalError, setModalError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -131,6 +133,13 @@ export default function VisitationManagement({
   const executeAppointmentAction = async () => {
     if (!actionModal) return;
     const { type, appt } = actionModal;
+    setModalError("");
+
+    if (type === "reject" && !decisionNote.trim()) {
+      setModalError("A rejection reason is required when rejecting an appointment.");
+      return;
+    }
+
     setBusy(true);
     try {
       if (type === "approve") {
@@ -138,8 +147,8 @@ export default function VisitationManagement({
         setNotice(`Approved visit appointment #${appt._id}.`);
       } else if (type === "reject") {
         await wbcApi.visitAppointments.reject(appt._id, {
-          reason: decisionNote.trim() || "Rejected by Super Admin",
-          remarks: decisionNote.trim() || undefined,
+          reason: decisionNote.trim(),
+          remarks: decisionNote.trim(),
         });
         setNotice(`Rejected visit appointment #${appt._id}.`);
       } else if (type === "checkin") {
@@ -152,6 +161,7 @@ export default function VisitationManagement({
       setActionModal(null);
       setDecisionNote("");
       await loadData();
+      onDataChanged?.();
     } catch (err) {
       setError(err.message || `Failed to ${type} appointment #${appt._id}.`);
       setActionModal(null);
@@ -237,6 +247,16 @@ export default function VisitationManagement({
               ),
             },
             {
+              key: "attendance",
+              header: "Actual Check-In / Out",
+              render: (a) => (
+                <div className="sa-muted-xs">
+                  <div>In: {a.checkInTime ? new Date(a.checkInTime).toLocaleString() : "—"}</div>
+                  <div>Out: {a.checkOutTime ? new Date(a.checkOutTime).toLocaleString() : "—"}</div>
+                </div>
+              ),
+            },
+            {
               key: "_status",
               header: "Status",
               render: (a) => <StatusBadge status={a._status} />,
@@ -262,6 +282,7 @@ export default function VisitationManagement({
                           className="sa-btn sa-btn-primary"
                           onClick={() => {
                             setDecisionNote("");
+                            setModalError("");
                             setActionModal({ type: "approve", appt: a });
                           }}
                         >
@@ -272,6 +293,7 @@ export default function VisitationManagement({
                           className="sa-btn sa-btn-danger-outline"
                           onClick={() => {
                             setDecisionNote("");
+                            setModalError("");
                             setActionModal({ type: "reject", appt: a });
                           }}
                         >
@@ -350,9 +372,21 @@ export default function VisitationManagement({
               </strong>
             </div>
             <div>
-              <span>Time Window</span>
+              <span>Scheduled Time Window</span>
               <strong>
                 {detailAppt.startTime || "—"} – {detailAppt.endTime || "—"}
+              </strong>
+            </div>
+            <div>
+              <span>Actual Check-In Time</span>
+              <strong>
+                {detailAppt.checkInTime ? new Date(detailAppt.checkInTime).toLocaleString() : "—"}
+              </strong>
+            </div>
+            <div>
+              <span>Actual Check-Out Time</span>
+              <strong>
+                {detailAppt.checkOutTime ? new Date(detailAppt.checkOutTime).toLocaleString() : "—"}
               </strong>
             </div>
             <div>
@@ -360,9 +394,26 @@ export default function VisitationManagement({
               <strong>{detailAppt.purpose || detailAppt.remarks || "—"}</strong>
             </div>
             <div>
-              <span>Approved By User ID</span>
-              <strong>{detailAppt.approvedByUserID ? `#${detailAppt.approvedByUserID}` : "—"}</strong>
+              <span>Reviewed By</span>
+              <strong>
+                {detailAppt.approvedByName ||
+                  (detailAppt.approvedByUserID ? `User #${detailAppt.approvedByUserID}` : "—")}
+              </strong>
             </div>
+            <div>
+              <span>Checked In By</span>
+              <strong>{detailAppt.checkedInByName || "—"}</strong>
+            </div>
+            <div>
+              <span>Checked Out By</span>
+              <strong>{detailAppt.checkedOutByName || "—"}</strong>
+            </div>
+            {detailAppt.rejectionReason && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <span>Rejection Reason</span>
+                <strong>{detailAppt.rejectionReason}</strong>
+              </div>
+            )}
           </div>
         )}
       </DetailsModal>
@@ -380,14 +431,19 @@ export default function VisitationManagement({
       >
         <div className="sa-form">
           <label className="sa-field">
-            <span>Review Remarks {actionModal?.type === "reject" ? "(Recommended)" : "(Optional)"}</span>
+            <span>Review Remarks {actionModal?.type === "reject" ? "* (Required)" : "(Optional)"}</span>
             <textarea
               rows={3}
+              required={actionModal?.type === "reject"}
               value={decisionNote}
-              onChange={(e) => setDecisionNote(e.target.value)}
+              onChange={(e) => {
+                setDecisionNote(e.target.value);
+                if (modalError) setModalError("");
+              }}
               placeholder="Enter administrative review notes..."
             />
           </label>
+          {modalError && <div className="sa-form-error">{modalError}</div>}
           <div className="sa-modal-footer">
             <button
               type="button"

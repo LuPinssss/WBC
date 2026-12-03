@@ -204,34 +204,49 @@ export const adminApi = {
       body: JSON.stringify(data),
     }),
 
-  approveAppointment: (id) =>
-    apiRequest(`/visitappointments/${id}/approve`, {
-      method: "POST",
+  approveAppointment: (id, remarks = "") =>
+    apiRequest(`/visitappointments/${id}/decision?approve=true`, {
+      method: "PUT",
+      body: JSON.stringify({ remarks }),
     }),
 
   rejectAppointment: (id, reason = "") =>
-    apiRequest(`/visitappointments/${id}/reject`, {
-      method: "POST",
-      body: JSON.stringify({ remarks: reason }),
+    apiRequest(`/visitappointments/${id}/decision?approve=false`, {
+      method: "PUT",
+      body: JSON.stringify({ reason, remarks: reason }),
     }),
 
   checkInAppointment: (id) =>
     apiRequest(`/visitappointments/${id}/check-in`, {
-      method: "POST",
+      method: "PUT",
     }),
 
   checkOutAppointment: (id) =>
     apiRequest(`/visitappointments/${id}/check-out`, {
-      method: "POST",
+      method: "PUT",
     }),
 
   cancelAppointment: (id) =>
-    apiRequest(`/visitappointments/${id}/cancel`, {
-      method: "POST",
+    apiRequest(`/visitappointments/${id}`, {
+      method: "DELETE",
+    }),
+
+  updateVisitorVerification: (id, data) =>
+    apiRequest(`/visitors/${id}/verification`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  deactivateVisitor: (id) =>
+    apiRequest(`/visitors/${id}`, {
+      method: "DELETE",
     }),
 
   // Users, Roles & Audit Logs
   getUsers: () => fetchList("/users"),
+
+  getAssignableRoles: () =>
+    apiRequest("/users/assignable-roles").then(normalizeList),
 
   createUser: (data) =>
     apiRequest("/users", {
@@ -243,6 +258,16 @@ export const adminApi = {
     apiRequest(`/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
+    }),
+
+  activateUser: (id) =>
+    apiRequest(`/users/${id}/activate`, {
+      method: "PATCH",
+    }),
+
+  deactivateUser: (id) =>
+    apiRequest(`/users/${id}/deactivate`, {
+      method: "PATCH",
     }),
 
   getRoles: () =>

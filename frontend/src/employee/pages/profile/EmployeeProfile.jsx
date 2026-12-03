@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, RefreshCw, ShieldCheck, Mail, User } from "lucide-react";
+import { ArrowLeft, KeyRound, RefreshCw, ShieldCheck, Mail, User } from "lucide-react";
 import { apiRequest, getAuthSession } from "../../data/apiClient";
 import { ProfileSkeleton } from "../../components/Skeleton";
 
@@ -50,6 +50,77 @@ export default function EmployeeProfile() {
   const [profile, setProfile] = useState(() => buildSessionFallback());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const [pwForm, setPwForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: "",
+  });
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwStatus, setPwStatus] = useState({ type: "", text: "" });
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPwStatus({ type: "", text: "" });
+
+    if (!pwForm.currentPassword || !pwForm.newPassword || !pwForm.confirmPassword) {
+      setPwStatus({ type: "error", text: "All password fields are required." });
+      return;
+    }
+
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwStatus({ type: "error", text: "New password and confirmation do not match." });
+      return;
+    }
+
+    const strong =
+      pwForm.newPassword.length >= 8 &&
+      pwForm.newPassword.length <= 128 &&
+      /[A-Z]/.test(pwForm.newPassword) &&
+      /[a-z]/.test(pwForm.newPassword) &&
+      /[0-9]/.test(pwForm.newPassword) &&
+      /[^A-Za-z0-9]/.test(pwForm.newPassword);
+
+    if (!strong) {
+      setPwStatus({
+        type: "error",
+        text: "New password must be 8-128 characters and include uppercase, lowercase, a number, and a special character.",
+      });
+      return;
+    }
+
+    if (pwForm.currentPassword === pwForm.newPassword) {
+      setPwStatus({
+        type: "error",
+        text: "New password must be different from your current password.",
+      });
+      return;
+    }
+
+    setPwSaving(true);
+    try {
+      const { data } = await apiRequest("/api/Auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: pwForm.currentPassword,
+          newPassword: pwForm.newPassword,
+          confirmPassword: pwForm.confirmPassword,
+        }),
+      });
+      setPwStatus({
+        type: "success",
+        text: data?.message || "Password changed successfully.",
+      });
+      setPwForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    } catch (err) {
+      setPwStatus({
+        type: "error",
+        text: err?.message || "Unable to change password.",
+      });
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -257,6 +328,91 @@ export default function EmployeeProfile() {
               <dd>{formattedExpiry}</dd>
             </div>
           </dl>
+        </section>
+
+        <section className="e-card" style={{ gridColumn: "1 / -1" }}>
+          <h2 style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            <KeyRound size={17} aria-hidden="true" />
+            Change Password
+          </h2>
+          <p className="e-soft" style={{ marginTop: 0, marginBottom: "14px" }}>
+            Update your staff account password. Your current password is required for verification.
+          </p>
+
+          <form onSubmit={handleChangePassword} style={{ maxWidth: "460px" }}>
+            <div className="e-field" style={{ marginBottom: "12px" }}>
+              <label htmlFor="emp-current-password">
+                Current Password <span className="e-req">*</span>
+              </label>
+              <input
+                id="emp-current-password"
+                type="password"
+                className="e-input"
+                autoComplete="current-password"
+                required
+                value={pwForm.currentPassword}
+                onChange={(e) =>
+                  setPwForm((prev) => ({ ...prev, currentPassword: e.target.value }))
+                }
+                placeholder="Enter current password"
+              />
+            </div>
+
+            <div className="e-field" style={{ marginBottom: "12px" }}>
+              <label htmlFor="emp-new-password">
+                New Password <span className="e-req">*</span>
+              </label>
+              <input
+                id="emp-new-password"
+                type="password"
+                className="e-input"
+                autoComplete="new-password"
+                required
+                value={pwForm.newPassword}
+                onChange={(e) =>
+                  setPwForm((prev) => ({ ...prev, newPassword: e.target.value }))
+                }
+                placeholder="Min 8 chars, upper, lower, number, special"
+              />
+            </div>
+
+            <div className="e-field" style={{ marginBottom: "14px" }}>
+              <label htmlFor="emp-confirm-password">
+                Confirm New Password <span className="e-req">*</span>
+              </label>
+              <input
+                id="emp-confirm-password"
+                type="password"
+                className="e-input"
+                autoComplete="new-password"
+                required
+                value={pwForm.confirmPassword}
+                onChange={(e) =>
+                  setPwForm((prev) => ({ ...prev, confirmPassword: e.target.value }))
+                }
+                placeholder="Re-enter new password"
+              />
+            </div>
+
+            {pwStatus.text && (
+              <div
+                className={`e-alert-box ${pwStatus.type === "error" ? "is-danger" : ""}`}
+                role="status"
+                style={{ marginBottom: "14px" }}
+              >
+                {pwStatus.text}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="e-btn e-btn-primary"
+              disabled={pwSaving}
+            >
+              <KeyRound size={15} />
+              {pwSaving ? "Updating Password..." : "Update Password"}
+            </button>
+          </form>
         </section>
       </div>
       )}

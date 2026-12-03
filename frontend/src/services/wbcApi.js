@@ -209,6 +209,7 @@ export const wbcApi = {
   users: {
     getAll: () => request("/api/Users"),
     getById: (id) => request(`/api/Users/${id}`),
+    assignableRoles: () => request("/api/Users/assignable-roles"),
     create: (data) =>
       request("/api/Users", {
         method: "POST",
@@ -354,6 +355,15 @@ export const wbcApi = {
      * Logs VIEW_VERIFICATION_ID in backend AuditLogs. Never cache in localStorage.
      */
     getVerificationId: (id) => request(`/api/Visitors/${id}/verification-id`),
+    updateVerification: (id, data) =>
+      request(`/api/Visitors/${id}/verification`, {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
+    deactivate: (id) =>
+      request(`/api/Visitors/${id}`, {
+        method: "DELETE",
+      }),
   },
 
   // 9. VisitAppointmentsController (/api/VisitAppointments)
@@ -370,13 +380,15 @@ export const wbcApi = {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    approve: (id) =>
+    approve: (id, data = null) =>
       request(`/api/VisitAppointments/${id}/decision?approve=true`, {
         method: "PUT",
+        ...(data ? { body: JSON.stringify(data) } : {}),
       }),
-    reject: (id) =>
+    reject: (id, data = {}) =>
       request(`/api/VisitAppointments/${id}/decision?approve=false`, {
         method: "PUT",
+        body: JSON.stringify(data),
       }),
     checkIn: (id) =>
       request(`/api/VisitAppointments/${id}/check-in`, {

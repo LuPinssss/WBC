@@ -70,6 +70,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
     validIDType: currentUser?.validIDType ?? currentUser?.ValidIDType ?? "",
     validIDNumber: "",
     verificationStatus: currentUser?.verificationStatus ?? currentUser?.VerificationStatus ?? "Pending",
+    isActive: currentUser?.isActive ?? currentUser?.IsActive ?? true,
+    rejectionReason: currentUser?.rejectionReason ?? currentUser?.RejectionReason ?? "",
   });
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSynced, setProfileSynced] = useState(false);
@@ -170,6 +172,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
         const nextRel = data.relationshipToPrisoner ?? data.RelationshipToPrisoner ?? "";
         const nextIdType = data.validIDType ?? data.ValidIDType ?? "";
         const nextVerStatus = data.verificationStatus ?? data.VerificationStatus ?? "Pending";
+        const nextIsActive = data.isActive ?? data.IsActive ?? true;
+        const nextRejectionReason = data.rejectionReason ?? data.RejectionReason ?? "";
 
         setProfile((prev) => ({
           ...prev,
@@ -181,6 +185,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
           relationshipToPrisoner: nextRel ?? prev.relationshipToPrisoner,
           validIDType: nextIdType ?? prev.validIDType,
           verificationStatus: nextVerStatus,
+          isActive: nextIsActive,
+          rejectionReason: nextRejectionReason,
         }));
 
         const session = getAuthSession();
@@ -246,6 +252,9 @@ export default function VisitorApp({ currentUser, onLogout }) {
           visitors: parseVisitorCountFromPurpose(purpose) || 1,
           purpose,
           status: a.status ?? a.Status ?? "Pending",
+          checkInTime: a.checkInTime ?? a.CheckInTime ?? null,
+          checkOutTime: a.checkOutTime ?? a.CheckOutTime ?? null,
+          rejectionReason: a.rejectionReason ?? a.RejectionReason ?? "",
           createdAt: a.createdAt ?? a.CreatedAt ?? "",
         };
       });
@@ -389,6 +398,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
   const isVerified =
     String(profile.verificationStatus || "").trim().toLowerCase() === "verified";
+  const canBook = isVerified && profile.isActive !== false;
   const pendingCount = submittedRequests.filter((r) => r.status === "Pending").length;
   const approvedVisit = submittedRequests.find((r) => r.status === "Approved") || null;
 
@@ -777,7 +787,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </strong>
                   <span>
                     {String(profile.verificationStatus).toLowerCase() === "rejected"
-                      ? "Your visitor verification was not approved. Please review your Profile & Status and contact facility staff/admin to get verified before booking a visit."
+                      ? `Your visitor verification was not approved.${profile.rejectionReason ? ` Reason: ${profile.rejectionReason}` : ""} Please review your Profile & Status and contact facility staff/admin to get verified before booking a visit.`
                       : "Your account is awaiting identity verification by facility staff/admin. You need to get verified first before you can book a visit."}
                   </span>
                 </div>
@@ -1428,15 +1438,19 @@ export default function VisitorApp({ currentUser, onLogout }) {
             <h1 className="vp-page-title">Book a visit</h1>
             <p className="vp-page-subtitle">{stepSubtitles[currentStep]}</p>
 
-            {!isVerified && (
+            {!canBook ? (
               <div className="vp-alert-gate" role="alert">
                 <div>
                   <strong style={{ display: "block", marginBottom: "0.2rem" }}>
-                    Verification required before booking ({profile.verificationStatus})
+                    {profile.isActive === false
+                      ? "Account inactive — booking disabled"
+                      : `Verification required before booking (${profile.verificationStatus})`}
                   </strong>
                   <span>
-                    {String(profile.verificationStatus).toLowerCase() === "rejected"
-                      ? "Your visitor verification status is Rejected. Please update your ID/profile and ask staff/admin to verify your account before booking."
+                    {profile.isActive === false
+                      ? "Your visitor account is currently inactive. Please contact facility administration."
+                      : String(profile.verificationStatus).toLowerCase() === "rejected"
+                      ? `Your visitor verification status is Rejected.${profile.rejectionReason ? ` Reason: ${profile.rejectionReason}` : ""} Please update your ID/profile and ask staff/admin to verify your account before booking.`
                       : "Your visitor profile is still Pending verification. You need to get verified by facility staff/admin first before submitting a visit booking."}
                   </span>
                 </div>
@@ -1460,8 +1474,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </button>
                 </div>
               </div>
-            )}
-
+            ) : (
+            <>
             <div className="vp-card vp-stepper">
               {[
                 { num: 1, label: "Prisoner" },
@@ -2182,6 +2196,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
                 </div>
               </aside>
             </div>
+            </>
+            )}
           </>
         )}
 
@@ -2315,6 +2331,18 @@ export default function VisitorApp({ currentUser, onLogout }) {
                       <div style={{ fontSize: "0.75rem", color: "#757575" }}>
                         {req.date} &bull; {req.time} &bull; {req.visitors} visitor(s)
                       </div>
+                      {(req.checkInTime || req.checkOutTime) && (
+                        <div style={{ fontSize: "0.75rem", color: "#3949AB", marginTop: "0.2rem" }}>
+                          {req.checkInTime && `Checked in: ${new Date(req.checkInTime).toLocaleString()}`}
+                          {req.checkInTime && req.checkOutTime && " · "}
+                          {req.checkOutTime && `Checked out: ${new Date(req.checkOutTime).toLocaleString()}`}
+                        </div>
+                      )}
+                      {String(req.status).toLowerCase() === "rejected" && req.rejectionReason && (
+                        <div style={{ fontSize: "0.75rem", color: "#9e1b14", marginTop: "0.25rem" }}>
+                          <strong>Rejection reason:</strong> {req.rejectionReason}
+                        </div>
+                      )}
                     </div>
 
                     {canCancel ? (

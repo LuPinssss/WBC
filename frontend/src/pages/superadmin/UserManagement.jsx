@@ -5,6 +5,7 @@ import {
   DataTable,
   DetailsModal,
   FilterDropdown,
+  Pagination,
   SearchBar,
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
@@ -33,6 +34,10 @@ export default function UserManagement({
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
+  const [regDateFilter, setRegDateFilter] = useState("");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [selectedUser, setSelectedUser] = useState(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -108,7 +113,7 @@ export default function UserManagement({
   }, [users, roles]);
 
   const filteredUsers = useMemo(() => {
-    return normalizedUsers.filter((u) => {
+    const list = normalizedUsers.filter((u) => {
       if (subView === "users-login-activity" && u._failedAttempts === 0 && !u._isLocked && !u.lastLoginAt) {
         // Still allow viewing all users if none have explicit login counters
       }
@@ -117,13 +122,44 @@ export default function UserManagement({
       if (statusFilter === "Inactive" && (u._isActive || u._isPending)) return false;
       if (statusFilter === "Pending Approval" && !u._isPending) return false;
       if (statusFilter === "Locked" && !u._isLocked) return false;
+      if (regDateFilter) {
+        const createdIso = u.createdAt ? String(u.createdAt).slice(0, 10) : "";
+        if (createdIso !== regDateFilter) return false;
+      }
       if (effectiveSearch) {
         const hay = `${u._id} ${u._fullName} ${u.email || ""} ${u._roleName}`.toLowerCase();
         if (!hay.includes(effectiveSearch)) return false;
       }
       return true;
     });
-  }, [normalizedUsers, roleFilter, statusFilter, effectiveSearch, subView]);
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortOrder === "oldest") {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return ta - tb || Number(a._id) - Number(b._id);
+      }
+      if (sortOrder === "name-asc") {
+        return a._fullName.localeCompare(b._fullName);
+      }
+      if (sortOrder === "name-desc") {
+        return b._fullName.localeCompare(a._fullName);
+      }
+      // newest
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta || Number(b._id) - Number(a._id);
+    });
+    return sorted;
+  }, [normalizedUsers, roleFilter, statusFilter, regDateFilter, sortOrder, effectiveSearch, subView]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedUsers = useMemo(
+    () => filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredUsers, safePage, pageSize]
+  );
 
   const isCurrentSelf = (u) => {
     if (!currentUser) return false;
@@ -358,21 +394,55 @@ export default function UserManagement({
         <div className="sa-toolbar">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
             placeholder="Search by name, email, or user ID..."
           />
           <div className="sa-toolbar-filters">
             <FilterDropdown
               label="Role"
               value={roleFilter}
-              onChange={setRoleFilter}
+              onChange={(val) => {
+                setRoleFilter(val);
+                setPage(1);
+              }}
               options={["All", ...assignableRoleOptions]}
             />
             <FilterDropdown
               label="Status"
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={(val) => {
+                setStatusFilter(val);
+                setPage(1);
+              }}
               options={["All", "Active", "Inactive", "Pending Approval", "Locked"]}
+            />
+            <label className="sa-filter-group">
+              <span>Registered</span>
+              <input
+                type="date"
+                value={regDateFilter}
+                onChange={(e) => {
+                  setRegDateFilter(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </label>
+            <FilterDropdown
+              label="Sort"
+              value={sortOrder}
+              onChange={(val) => {
+                setSortOrder(val);
+                setPage(1);
+              }}
+              options={[
+                { value: "newest", label: "Newest First" },
+                { value: "oldest", label: "Oldest First" },
+                { value: "name-asc", label: "Name A–Z" },
+                { value: "name-desc", label: "Name Z–A" },
+              ]}
             />
           </div>
         </div>
@@ -381,7 +451,7 @@ export default function UserManagement({
           loading={loading}
           error={error}
           onRetry={loadData}
-          rows={filteredUsers}
+          rows={pagedUsers}
           keyField="_id"
           emptyTitle="No matching users found"
           emptyDescription="Adjust your search query or role/status filters."
@@ -498,6 +568,18 @@ export default function UserManagement({
               },
             },
           ]}
+        />
+
+        <Pagination
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalRecords={filteredUsers.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
         />
       </div>
 

@@ -5,6 +5,7 @@ import {
   DataTable,
   DetailsModal,
   FilterDropdown,
+  Pagination,
   SearchBar,
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
@@ -39,6 +40,9 @@ export default function VisitationManagement({
 
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(SUBVIEW_STATUS_MAP[subView] || "All");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [detailAppt, setDetailAppt] = useState(null);
   const [actionModal, setActionModal] = useState(null);
@@ -118,7 +122,7 @@ export default function VisitationManagement({
   const effectiveSearch = (search || globalSearch).trim().toLowerCase();
 
   const filtered = useMemo(() => {
-    return enrichedAppointments.filter((a) => {
+    const list = enrichedAppointments.filter((a) => {
       if (statusFilter !== "All" && a._status.toLowerCase() !== statusFilter.toLowerCase()) {
         return false;
       }
@@ -128,7 +132,33 @@ export default function VisitationManagement({
       }
       return true;
     });
-  }, [enrichedAppointments, statusFilter, effectiveSearch]);
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortOrder === "oldest") {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return ta - tb || Number(a._id) - Number(b._id);
+      }
+      if (sortOrder === "name-asc") {
+        return a._visitorName.localeCompare(b._visitorName);
+      }
+      if (sortOrder === "name-desc") {
+        return b._visitorName.localeCompare(a._visitorName);
+      }
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta || Number(b._id) - Number(a._id);
+    });
+    return sorted;
+  }, [enrichedAppointments, statusFilter, sortOrder, effectiveSearch]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedAppointments = useMemo(
+    () => filtered.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filtered, safePage, pageSize]
+  );
 
   const executeAppointmentAction = async () => {
     if (!actionModal) return;
@@ -194,22 +224,44 @@ export default function VisitationManagement({
         <div className="sa-toolbar">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
             placeholder="Search by appointment ID, visitor, or prisoner..."
           />
-          <FilterDropdown
-            label="Status"
-            value={statusFilter}
-            onChange={setStatusFilter}
-            options={["All", "Pending", "Approved", "CheckedIn", "Completed", "Rejected", "Cancelled"]}
-          />
+          <div className="sa-toolbar-filters">
+            <FilterDropdown
+              label="Status"
+              value={statusFilter}
+              onChange={(val) => {
+                setStatusFilter(val);
+                setPage(1);
+              }}
+              options={["All", "Pending", "Approved", "CheckedIn", "Completed", "Rejected", "Cancelled"]}
+            />
+            <FilterDropdown
+              label="Sort"
+              value={sortOrder}
+              onChange={(val) => {
+                setSortOrder(val);
+                setPage(1);
+              }}
+              options={[
+                { value: "newest", label: "Newest First" },
+                { value: "oldest", label: "Oldest First" },
+                { value: "name-asc", label: "Visitor A–Z" },
+                { value: "name-desc", label: "Visitor Z–A" },
+              ]}
+            />
+          </div>
         </div>
 
         <DataTable
           loading={loading}
           error={error}
           onRetry={loadData}
-          rows={filtered}
+          rows={pagedAppointments}
           keyField="_id"
           emptyTitle="No visitation appointments match this filter"
           columns={[
@@ -328,6 +380,18 @@ export default function VisitationManagement({
               },
             },
           ]}
+        />
+
+        <Pagination
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalRecords={filtered.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
         />
       </div>
 

@@ -70,7 +70,10 @@ export const SUPERADMIN_NAV_SECTIONS = [
     id: "sec-visitors",
     title: "F. Visitor Management",
     icon: UserCheck,
-    items: [{ key: "visitors-records", label: "Visitor Records" }],
+    items: [
+      { key: "visitors-records", label: "Visitor Records" },
+      { key: "visitors-approvals", label: "Profile Update Approvals" },
+    ],
   },
   {
     id: "sec-visitation",

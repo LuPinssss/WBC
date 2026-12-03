@@ -10,6 +10,7 @@ import {
   UserRound,
   CalendarDays,
   BarChart3,
+  UserCircle,
   LogOut,
 } from "lucide-react";
 
@@ -101,6 +102,16 @@ export const ADMIN_NAV_SECTIONS = [
         key: "admin-reports-analytics",
         label: "Reports and Analytics",
         icon: BarChart3,
+      },
+    ],
+  },
+  {
+    title: "I. Account",
+    items: [
+      {
+        key: "admin-account-profile",
+        label: "My Profile",
+        icon: UserCircle,
       },
     ],
   },

@@ -5,10 +5,12 @@ import {
   DataTable,
   DetailsModal,
   FilterDropdown,
+  Pagination,
   SearchBar,
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
 import { unwrapList, wbcApi } from "../../services/wbcApi";
+import ProfileUpdateApprovalsPanel from "../../components/visitors/ProfileUpdateApprovalsPanel";
 
 function formatDate(val) {
   if (!val) return "—";
@@ -24,13 +26,30 @@ export default function VisitorManagement({
 }) {
   const [visitors, setVisitors] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [pendingUpdatesCount, setPendingUpdatesCount] = useState(0);
+  const [activeTab, setActiveTab] = useState(
+    subView === "visitors-approvals" ? "approvals" : "directory"
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("All");
+  const [verificationFilter, setVerificationFilter] = useState("All");
+  const [accountStatusFilter, setAccountStatusFilter] = useState("All");
+  const [regDateFilter, setRegDateFilter] = useState("");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [selectedVisitor, setSelectedVisitor] = useState(null);
+
+  useEffect(() => {
+    if (subView === "visitors-approvals") {
+      setActiveTab("approvals");
+    } else if (subView === "visitors-records" || subView === "visitors-verification" || subView === "visitors-id") {
+      setActiveTab("directory");
+    }
+  }, [subView]);
 
   // Ephemeral decrypted verification ID (cleared immediately when modal closes)
   const [verifyConfirmVisitor, setVerifyConfirmVisitor] = useState(null);
@@ -50,14 +69,18 @@ export default function VisitorManagement({
     setLoading(true);
     setError("");
     try {
-      const [vRes, aRes] = await Promise.allSettled([
+      const [vRes, aRes, pRes] = await Promise.allSettled([
         wbcApi.visitors.getAll(),
         wbcApi.visitAppointments.getAll(),
+        wbcApi.visitors.getProfileUpdateRequests("Pending"),
       ]);
       if (vRes.status === "rejected") throw vRes.reason;
 
       setVisitors(unwrapList(vRes.value));
       setAppointments(aRes.status === "fulfilled" ? unwrapList(aRes.value) : []);
+      setPendingUpdatesCount(
+        pRes.status === "fulfilled" && Array.isArray(pRes.value) ? pRes.value.length : 0
+      );
     } catch (err) {
       setError(err.message || "Failed to load visitor records.");
     } finally {
@@ -116,11 +139,18 @@ export default function VisitorManagement({
 
   // Search strictly by visitor name/ID/email/relationship — NEVER by encrypted ID ciphertext
   const filteredVisitors = useMemo(() => {
-    return enrichedVisitors.filter((v) => {
-      if (statusFilter === "Pending" && !v._isPending) return false;
-      if (statusFilter === "Approved" && !v._isVerified) return false;
-      if (statusFilter === "Rejected" && !v._isRejected) return false;
-      if (statusFilter === "Deactivated" && v._isActive) return false;
+    const list = enrichedVisitors.filter((v) => {
+      if (verificationFilter === "Pending" && !v._isPending) return false;
+      if (verificationFilter === "Verified" && !v._isVerified) return false;
+      if (verificationFilter === "Rejected" && !v._isRejected) return false;
+
+      if (accountStatusFilter === "Active" && !v._isActive) return false;
+      if (accountStatusFilter === "Inactive" && v._isActive) return false;
+
+      if (regDateFilter) {
+        const createdIso = v._createdAt ? String(v._createdAt).slice(0, 10) : "";
+        if (createdIso !== regDateFilter) return false;
+      }
 
       if (effectiveSearch) {
         const hay = `${v._id} ${v._fullName} ${v._email} ${v.relationship || v.relationshipToPrisoner || ""} ${v.contactNumber || ""}`.toLowerCase();
@@ -128,7 +158,40 @@ export default function VisitorManagement({
       }
       return true;
     });
-  }, [enrichedVisitors, statusFilter, effectiveSearch]);
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortOrder === "oldest") {
+        const ta = a._createdAt ? new Date(a._createdAt).getTime() : 0;
+        const tb = b._createdAt ? new Date(b._createdAt).getTime() : 0;
+        return ta - tb || Number(a._id) - Number(b._id);
+      }
+      if (sortOrder === "name-asc") {
+        return a._fullName.localeCompare(b._fullName);
+      }
+      if (sortOrder === "name-desc") {
+        return b._fullName.localeCompare(a._fullName);
+      }
+      const ta = a._createdAt ? new Date(a._createdAt).getTime() : 0;
+      const tb = b._createdAt ? new Date(b._createdAt).getTime() : 0;
+      return tb - ta || Number(b._id) - Number(a._id);
+    });
+    return sorted;
+  }, [
+    enrichedVisitors,
+    verificationFilter,
+    accountStatusFilter,
+    regDateFilter,
+    sortOrder,
+    effectiveSearch,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredVisitors.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedVisitors = useMemo(
+    () => filteredVisitors.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredVisitors, safePage, pageSize]
+  );
 
   const stats = useMemo(
     () => ({
@@ -271,18 +334,48 @@ export default function VisitorManagement({
         <div className="sa-card-header">
           <div>
             <h3>
-              {subView === "visitors-verification"
+              {activeTab === "approvals"
+                ? "Visitor Profile Update Approvals"
+                : subView === "visitors-verification"
                 ? "Visitor Identity Verification"
                 : subView === "visitors-id"
                 ? "Encrypted Visitor ID Management"
                 : "Visitor Directory & Account Approval"}
             </h3>
             <p className="sa-card-sub">
-              Review visitor registrations, verify government IDs, approve or reject visitor accounts, and manage activation status.
+              Review visitor registrations, verify government IDs, approve or reject profile updates, and manage activation status.
             </p>
+          </div>
+          <div className="sa-row-actions">
+            <button
+              type="button"
+              className={`sa-btn ${activeTab === "directory" ? "sa-btn-primary" : "sa-btn-secondary"}`}
+              onClick={() => setActiveTab("directory")}
+            >
+              Visitor Directory ({stats.total})
+            </button>
+            <button
+              type="button"
+              className={`sa-btn ${activeTab === "approvals" ? "sa-btn-primary" : "sa-btn-secondary"}`}
+              onClick={() => setActiveTab("approvals")}
+            >
+              Profile Update Approvals
+              {pendingUpdatesCount > 0 ? ` (${pendingUpdatesCount})` : ""}
+            </button>
           </div>
         </div>
 
+        {activeTab === "approvals" ? (
+          <ProfileUpdateApprovalsPanel
+            variant="admin"
+            refreshSignal={refreshSignal}
+            onDataChanged={() => {
+              loadData();
+              onDataChanged?.();
+            }}
+          />
+        ) : (
+          <>
         <div className="sa-mini-stats">
           <div>
             <span>Total Visitors</span>
@@ -309,22 +402,64 @@ export default function VisitorManagement({
         <div className="sa-toolbar">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
             placeholder="Search visitors by name, email, visitor ID, or relationship..."
           />
-          <FilterDropdown
-            label="View"
-            value={statusFilter}
-            onChange={setStatusFilter}
-            options={["All", "Pending", "Approved", "Rejected", "Deactivated"]}
-          />
+          <div className="sa-toolbar-filters">
+            <FilterDropdown
+              label="Verification"
+              value={verificationFilter}
+              onChange={(val) => {
+                setVerificationFilter(val);
+                setPage(1);
+              }}
+              options={["All", "Pending", "Verified", "Rejected"]}
+            />
+            <FilterDropdown
+              label="Account"
+              value={accountStatusFilter}
+              onChange={(val) => {
+                setAccountStatusFilter(val);
+                setPage(1);
+              }}
+              options={["All", "Active", "Inactive"]}
+            />
+            <label className="sa-filter-group">
+              <span>Registered</span>
+              <input
+                type="date"
+                value={regDateFilter}
+                onChange={(e) => {
+                  setRegDateFilter(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </label>
+            <FilterDropdown
+              label="Sort"
+              value={sortOrder}
+              onChange={(val) => {
+                setSortOrder(val);
+                setPage(1);
+              }}
+              options={[
+                { value: "newest", label: "Newest First" },
+                { value: "oldest", label: "Oldest First" },
+                { value: "name-asc", label: "Name A–Z" },
+                { value: "name-desc", label: "Name Z–A" },
+              ]}
+            />
+          </div>
         </div>
 
         <DataTable
           loading={loading}
           error={error}
           onRetry={loadData}
-          rows={filteredVisitors}
+          rows={pagedVisitors}
           keyField="_id"
           emptyTitle="No visitor records found"
           columns={[
@@ -434,6 +569,20 @@ export default function VisitorManagement({
             },
           ]}
         />
+
+        <Pagination
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalRecords={filteredVisitors.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+        />
+          </>
+        )}
       </div>
 
       {/* Visitor Profile & Ephemeral Decrypted ID Modal */}

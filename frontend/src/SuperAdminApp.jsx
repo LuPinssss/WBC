@@ -169,21 +169,28 @@ export default function SuperAdminApp() {
   const [alerts, setAlerts] = useState({
     pendingVisits: 0,
     cellConflicts: 0,
+    pendingProfileUpdates: 0,
+    profileUpdateItems: [],
   });
 
   // Load operational alert counts for sidebar badges and topbar notifications
   const loadOperationalAlerts = useCallback(async () => {
     if (!authorized) return;
     try {
-      const [visitsRes, rulesRes, assignRes] = await Promise.allSettled([
+      const [visitsRes, rulesRes, assignRes, profileUpdatesRes] = await Promise.allSettled([
         wbcApi.visitAppointments.getAll(),
         wbcApi.separationRestrictions.getAll(),
         wbcApi.cellAssignments.getAll(),
+        wbcApi.visitors.getProfileUpdateRequests("Pending"),
       ]);
 
       const visits = visitsRes.status === "fulfilled" ? unwrapList(visitsRes.value) : [];
       const rules = rulesRes.status === "fulfilled" ? unwrapList(rulesRes.value) : [];
       const assignments = assignRes.status === "fulfilled" ? unwrapList(assignRes.value) : [];
+      const profileUpdateItems =
+        profileUpdatesRes.status === "fulfilled" && Array.isArray(profileUpdatesRes.value)
+          ? profileUpdatesRes.value
+          : [];
 
       const pendingVisits = visits.filter(
         (v) => String(v.status || "").toLowerCase() === "pending"
@@ -204,7 +211,12 @@ export default function SuperAdminApp() {
         return c1 !== undefined && c1 === c2;
       }).length;
 
-      setAlerts({ pendingVisits, cellConflicts });
+      setAlerts({
+        pendingVisits,
+        cellConflicts,
+        pendingProfileUpdates: profileUpdateItems.length,
+        profileUpdateItems,
+      });
     } catch {
       // Non-blocking badge refresh
     }
@@ -216,8 +228,20 @@ export default function SuperAdminApp() {
 
   const notifications = useMemo(() => {
     const list = [];
+    // Prioritize pending visitor profile update approvals
+    (alerts.profileUpdateItems || []).forEach((req) => {
+      const fields = (req.changedFields || []).map((f) => f.label).join(", ");
+      list.push({
+        id: `profile-req-${req.requestId}`,
+        severity: "warn",
+        title: `Profile Update: ${req.visitorName} (Visitor #${req.visitorID})`,
+        description: `Pending approval${fields ? `: ${fields}` : ""}.`,
+        route: "visitors-approvals",
+      });
+    });
     if (alerts.cellConflicts > 0) {
       list.push({
+        id: "cell-conflicts",
         severity: "danger",
         title: `${alerts.cellConflicts} Active Separation Conflict(s)`,
         description: "Restricted prisoners are currently assigned to the same cell.",
@@ -226,6 +250,7 @@ export default function SuperAdminApp() {
     }
     if (alerts.pendingVisits > 0) {
       list.push({
+        id: "pending-visits",
         severity: "warn",
         title: `${alerts.pendingVisits} Pending Visit Appointment(s)`,
         description: "Visitation requests awaiting administrative approval.",
@@ -237,6 +262,7 @@ export default function SuperAdminApp() {
 
   const badges = useMemo(
     () => ({
+      "visitors-approvals": alerts.pendingProfileUpdates,
       "visitation-pending": alerts.pendingVisits,
       "separation-conflicts": alerts.cellConflicts,
     }),

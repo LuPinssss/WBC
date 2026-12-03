@@ -23,11 +23,12 @@ public class AuditLogsController : ControllerBase
         _mapper = mapper;
     }
 
-    // GET: api/AuditLogs?page=1&pageSize=20
+    // GET: api/AuditLogs?page=1&pageSize=20&sort=newest
     [HttpGet]
     public async Task<IActionResult> GetAll(
         int page = 1,
-        int pageSize = 20)
+        int pageSize = 20,
+        [FromQuery] string sort = "newest")
     {
         if (page < 1)
             page = 1;
@@ -35,11 +36,13 @@ public class AuditLogsController : ControllerBase
         // Prevent excessively large requests.
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var query = _context.auditlogs
+        var baseQuery = _context.auditlogs
             .AsNoTracking()
-            .Include(a => a.User)
-            .OrderByDescending(a => a.CreatedAt)
-            .ThenByDescending(a => a.AuditLogID);
+            .Include(a => a.User);
+
+        var query = string.Equals(sort, "oldest", StringComparison.OrdinalIgnoreCase)
+            ? baseQuery.OrderBy(a => a.CreatedAt).ThenBy(a => a.AuditLogID)
+            : baseQuery.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.AuditLogID);
 
         var totalRecords = await query.CountAsync();
 

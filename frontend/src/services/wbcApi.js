@@ -198,6 +198,12 @@ export const wbcApi = {
         method: "POST",
         body: JSON.stringify(data),
       }),
+    me: () => request("/api/Auth/me"),
+    updateMe: (data) =>
+      request("/api/Auth/me", {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
     changePassword: (data) =>
       request("/api/Auth/change-password", {
         method: "POST",
@@ -364,6 +370,13 @@ export const wbcApi = {
       request(`/api/Visitors/${id}`, {
         method: "DELETE",
       }),
+    getProfileUpdateRequests: (status = "") =>
+      request(`/api/Visitors/profile-update-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+    decideProfileUpdateRequest: (requestId, approve, data = {}) =>
+      request(`/api/Visitors/profile-update-requests/${requestId}/decision?approve=${Boolean(approve)}`, {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
   },
 
   // 9. VisitAppointmentsController (/api/VisitAppointments)
@@ -427,8 +440,8 @@ export const wbcApi = {
 
   // 11. AuditLogsController (/api/AuditLogs)
   auditLogs: {
-    getAll: (page = 1, pageSize = 20) =>
-      request(`/api/AuditLogs?page=${page}&pageSize=${pageSize}`),
+    getAll: (page = 1, pageSize = 20, sort = "newest") =>
+      request(`/api/AuditLogs?page=${page}&pageSize=${pageSize}&sort=${encodeURIComponent(sort)}`),
     getById: (id) => request(`/api/AuditLogs/${id}`),
   },
 

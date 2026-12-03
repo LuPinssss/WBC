@@ -37,6 +37,13 @@ public class ChangePasswordDto
     public string? ConfirmPassword { get; set; }
 }
 
+public class UpdateMyProfileDto
+{
+    public string FirstName { get; set; } = string.Empty;
+    public string LastName { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+}
+
 public sealed record PasswordResetEntry(int UserId, string Token);
 
 [ApiController]
@@ -548,6 +555,127 @@ public class AuthController : ControllerBase
         {
             return NotFound(new { message = "User account not found." });
         }
+
+        return Ok(new UserResponseDto
+        {
+            UserID = existingUser.UserID,
+            RoleID = existingUser.RoleID,
+            RoleName = existingUser.Role?.RoleName ?? string.Empty,
+            FirstName = existingUser.FirstName,
+            LastName = existingUser.LastName,
+            Email = existingUser.Email,
+            IsActive = existingUser.IsActive,
+            FailedLoginAttempts = existingUser.FailedLoginAttempts,
+            LockoutEnd = existingUser.LockoutEnd,
+            CreatedAt = existingUser.CreatedAt
+        });
+    }
+
+    // UPDATE CURRENT USER PROFILE (permitted personal info only; never alters RoleID or IsActive)
+    [Authorize]
+    [HttpPut("me")]
+    public async Task<ActionResult<UserResponseDto>> UpdateCurrentUser(UpdateMyProfileDto dto)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!int.TryParse(userIdClaim, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        if (string.IsNullOrWhiteSpace(dto.FirstName) ||
+            string.IsNullOrWhiteSpace(dto.LastName) ||
+            string.IsNullOrWhiteSpace(dto.Email))
+        {
+            return BadRequest(new
+            {
+                message = "First name, last name, and email are required."
+            });
+        }
+
+        var firstName = dto.FirstName.Trim();
+        var lastName = dto.LastName.Trim();
+        var email = dto.Email.Trim().ToLowerInvariant();
+
+        if (firstName.Length < 2 || lastName.Length < 2)
+        {
+            return BadRequest(new
+            {
+                message = "First name and last name must each contain at least 2 characters."
+            });
+        }
+
+        var existingUser = await _context.users
+            .Include(u => u.Role)
+            .Include(u => u.visitor)
+            .FirstOrDefaultAsync(u => u.UserID == userId);
+
+        if (existingUser == null)
+        {
+            return NotFound(new { message = "User account not found." });
+        }
+
+        if (existingUser.IsActive != true)
+        {
+            return Forbid();
+        }
+
+        // Visitors with verified accounts must use the profile update approval workflow.
+        if (User.IsInRole("Visitor") &&
+            existingUser.visitor != null &&
+            string.Equals(existingUser.visitor.VerificationStatus, "Verified", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(403, new
+            {
+                message = "Verified visitor profile changes must be submitted for staff approval."
+            });
+        }
+
+        var emailInUse = await _context.users
+            .AnyAsync(u => u.Email.ToLower() == email && u.UserID != userId);
+
+        if (emailInUse)
+        {
+            return Conflict(new
+            {
+                message = "Email is already used by another account."
+            });
+        }
+
+        var oldValues = new
+        {
+            existingUser.FirstName,
+            existingUser.LastName,
+            existingUser.Email
+        };
+
+        existingUser.FirstName = firstName;
+        existingUser.LastName = lastName;
+        existingUser.Email = email;
+
+        if (existingUser.visitor != null)
+        {
+            existingUser.visitor.FirstName = firstName;
+            existingUser.visitor.LastName = lastName;
+        }
+
+        await _context.SaveChangesAsync();
+
+        await _auditLogService.LogAsync(
+            userId,
+            "UPDATE_PROFILE",
+            "User",
+            userId,
+            JsonSerializer.Serialize(new
+            {
+                oldValues,
+                newValues = new
+                {
+                    existingUser.FirstName,
+                    existingUser.LastName,
+                    existingUser.Email
+                }
+            })
+        );
 
         return Ok(new UserResponseDto
         {

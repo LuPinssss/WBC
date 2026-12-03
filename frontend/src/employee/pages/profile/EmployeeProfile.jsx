@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, KeyRound, RefreshCw, ShieldCheck, Mail, User } from "lucide-react";
+import { ArrowLeft, KeyRound, RefreshCw, Save, ShieldCheck, Mail, User } from "lucide-react";
 import { apiRequest, getAuthSession } from "../../data/apiClient";
+import { setAuthSession } from "../../../api/client";
 import { ProfileSkeleton } from "../../components/Skeleton";
+import "../../styles/employee.css";
 
 function readTokenExpiry(token) {
   if (!token || typeof token !== "string") return null;
@@ -46,10 +48,18 @@ function buildSessionFallback() {
   };
 }
 
-export default function EmployeeProfile() {
+export default function EmployeeProfile({ embedded = false, onProfileUpdated } = {}) {
   const [profile, setProfile] = useState(() => buildSessionFallback());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const [editForm, setEditForm] = useState({
+    firstName: "",
+    lastName: "",
+    email: "",
+  });
+  const [editSaving, setEditSaving] = useState(false);
+  const [editStatus, setEditStatus] = useState({ type: "", text: "" });
 
   const [pwForm, setPwForm] = useState({
     currentPassword: "",
@@ -150,9 +160,20 @@ export default function EmployeeProfile() {
           createdAt: data.createdAt ?? data.CreatedAt ?? null,
           tokenExpiry,
         });
+        setEditForm({
+          firstName,
+          lastName,
+          email: data.email ?? data.Email ?? "",
+        });
       }
     } catch (err) {
-      setProfile(buildSessionFallback());
+      const fb = buildSessionFallback();
+      setProfile(fb);
+      setEditForm({
+        firstName: fb.firstName,
+        lastName: fb.lastName,
+        email: fb.email,
+      });
       setError(
         err?.message
           ? `Showing saved session info (${err.message}).`
@@ -162,6 +183,76 @@ export default function EmployeeProfile() {
       setLoading(false);
     }
   }, []);
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setEditStatus({ type: "", text: "" });
+
+    const fn = editForm.firstName.trim();
+    const ln = editForm.lastName.trim();
+    const em = editForm.email.trim();
+
+    if (fn.length < 2 || ln.length < 2) {
+      setEditStatus({
+        type: "error",
+        text: "First name and last name must each contain at least 2 characters.",
+      });
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+      setEditStatus({ type: "error", text: "Please enter a valid email address." });
+      return;
+    }
+
+    setEditSaving(true);
+    try {
+      const { data } = await apiRequest("/api/Auth/me", {
+        method: "PUT",
+        body: JSON.stringify({
+          firstName: fn,
+          lastName: ln,
+          email: em,
+        }),
+      });
+
+      const nextFirst = data?.firstName ?? data?.FirstName ?? fn;
+      const nextLast = data?.lastName ?? data?.LastName ?? ln;
+      const nextEmail = data?.email ?? data?.Email ?? em;
+      const nextFull = `${nextFirst} ${nextLast}`.trim();
+
+      setProfile((prev) => ({
+        ...prev,
+        firstName: nextFirst,
+        lastName: nextLast,
+        fullName: nextFull,
+        email: nextEmail,
+      }));
+      setEditForm({ firstName: nextFirst, lastName: nextLast, email: nextEmail });
+
+      const existingSession = getAuthSession();
+      if (existingSession && existingSession.token) {
+        const updatedSession = {
+          ...existingSession,
+          firstName: nextFirst,
+          lastName: nextLast,
+          fullName: nextFull,
+          email: nextEmail,
+        };
+        setAuthSession(updatedSession);
+        onProfileUpdated?.(updatedSession);
+      }
+
+      setEditStatus({ type: "success", text: "Personal information updated." });
+    } catch (err) {
+      setEditStatus({
+        type: "error",
+        text: err?.message || "Unable to update profile information.",
+      });
+    } finally {
+      setEditSaving(false);
+    }
+  };
 
   useEffect(() => {
     loadProfile();
@@ -194,17 +285,19 @@ export default function EmployeeProfile() {
 
   const isActive = profile.isActive !== false;
 
-  return (
-    <div className="e-page">
-      <Link to="/employee/home" className="e-back-link">
-        <ArrowLeft size={16} /> Back to Home
-      </Link>
+  const content = (
+    <div className={embedded ? "sa-stack" : "e-page"}>
+      {!embedded && (
+        <Link to="/employee/home" className="e-back-link">
+          <ArrowLeft size={16} /> Back to Home
+        </Link>
+      )}
 
       <header className="e-head-row">
         <div>
           <h1>My Profile</h1>
           <p>
-            View your authenticated staff account details and current portal session.
+            View and update your personal account details and security credentials.
           </p>
         </div>
 
@@ -297,6 +390,81 @@ export default function EmployeeProfile() {
               <dd>{profile.email || "—"}</dd>
             </div>
           </dl>
+
+          <form
+            onSubmit={handleSaveProfile}
+            style={{
+              marginTop: "16px",
+              paddingTop: "14px",
+              borderTop: "1px solid rgba(26, 35, 126, 0.1)",
+            }}
+          >
+            <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: "10px" }}>
+              Edit Personal Information
+            </div>
+            <div className="e-form-grid" style={{ marginBottom: "12px" }}>
+              <div className="e-field">
+                <label htmlFor="prof-first-name">
+                  First Name <span className="e-req">*</span>
+                </label>
+                <input
+                  id="prof-first-name"
+                  type="text"
+                  className="e-input"
+                  required
+                  value={editForm.firstName}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, firstName: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="e-field">
+                <label htmlFor="prof-last-name">
+                  Last Name <span className="e-req">*</span>
+                </label>
+                <input
+                  id="prof-last-name"
+                  type="text"
+                  className="e-input"
+                  required
+                  value={editForm.lastName}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, lastName: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="e-field" style={{ gridColumn: "1 / -1" }}>
+                <label htmlFor="prof-email">
+                  Email <span className="e-req">*</span>
+                </label>
+                <input
+                  id="prof-email"
+                  type="email"
+                  className="e-input"
+                  required
+                  value={editForm.email}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, email: e.target.value }))
+                  }
+                />
+              </div>
+            </div>
+
+            {editStatus.text && (
+              <div
+                className={`e-alert-box ${editStatus.type === "error" ? "is-danger" : ""}`}
+                role="status"
+                style={{ marginBottom: "10px" }}
+              >
+                {editStatus.text}
+              </div>
+            )}
+
+            <button type="submit" className="e-btn e-btn-primary" disabled={editSaving}>
+              <Save size={15} />
+              {editSaving ? "Saving..." : "Save Profile"}
+            </button>
+          </form>
         </section>
 
         <section className="e-card">
@@ -417,5 +585,16 @@ export default function EmployeeProfile() {
       </div>
       )}
     </div>
+  );
+
+  return embedded ? (
+    <div
+      className="employee-app"
+      style={{ display: "block", minHeight: 0, background: "transparent" }}
+    >
+      {content}
+    </div>
+  ) : (
+    content
   );
 }

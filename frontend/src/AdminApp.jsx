@@ -1,6 +1,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { adminApi } from "./services/adminApi";
+import { wbcApi } from "./services/wbcApi";
 import { getAuthSession } from "./api/client";
 
 import AdminLayout from "./layouts/AdminLayout";
@@ -9,6 +10,7 @@ import UserManagement from "./pages/superadmin/UserManagement";
 import VisitorManagement from "./pages/superadmin/VisitorManagement";
 import VisitationManagement from "./pages/superadmin/VisitationManagement";
 import ReportsAnalyticsDashboard from "./components/reports/ReportsAnalyticsDashboard";
+import EmployeeProfile from "./employee/pages/profile/EmployeeProfile";
 
 const ADMIN_ROUTE_BY_TAB = {
   overview: "admin-dashboard-overview",
@@ -21,6 +23,7 @@ const ADMIN_ROUTE_BY_TAB = {
   visitors: "admin-visitors-records",
   appointments: "admin-visitation-appointments",
   reports: "admin-reports-analytics",
+  profile: "admin-account-profile",
 };
 
 const ADMIN_TAB_BY_ROUTE = Object.fromEntries(
@@ -82,9 +85,12 @@ function formatDateTime(val) {
 }
 
 export default function AdminApp({ user, onLogout } = {}) {
-  const effectiveUser = useMemo(() => user || getAuthSession(), [user]);
+  const [sessionUser, setSessionUser] = useState(() => user || getAuthSession());
+  const effectiveUser = sessionUser;
   const [activeTab, setActiveTab] = useState("overview");
+  const [visitorSubView, setVisitorSubView] = useState("visitors-records");
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [pendingProfileUpdates, setPendingProfileUpdates] = useState([]);
 
   const activeRoute =
     ADMIN_ROUTE_BY_TAB[activeTab] || ADMIN_ROUTE_BY_TAB.overview;
@@ -92,6 +98,19 @@ export default function AdminApp({ user, onLogout } = {}) {
   const routeMeta = getAdminRouteMeta(activeRoute);
 
   const handleSelectRoute = (routeKey) => {
+    if (routeKey === "admin-visitors-approvals") {
+      setVisitorSubView("visitors-approvals");
+      setActiveTab("visitors");
+      return;
+    }
+    if (routeKey === "account-profile" || routeKey === "account-password") {
+      setActiveTab("profile");
+      return;
+    }
+    if (routeKey === "admin-visitors-records") {
+      setVisitorSubView("visitors-records");
+    }
+
     const nextTab = ADMIN_TAB_BY_ROUTE[routeKey];
 
     if (nextTab) {
@@ -181,6 +200,7 @@ export default function AdminApp({ user, onLogout } = {}) {
         visitorRows,
         appointmentRows,
         sentenceRows,
+        profileUpdateRows,
       ] = await Promise.all([
         adminApi.getPrisoners(),
         adminApi.getCells(),
@@ -189,6 +209,7 @@ export default function AdminApp({ user, onLogout } = {}) {
         adminApi.getVisitors(),
         adminApi.getVisitAppointments(),
         adminApi.getSentences(),
+        wbcApi.visitors.getProfileUpdateRequests("Pending").catch(() => []),
       ]);
 
       setPrisoners(prisonerRows);
@@ -198,6 +219,7 @@ export default function AdminApp({ user, onLogout } = {}) {
       setVisitors(visitorRows);
       setAppointments(appointmentRows);
       setSentences(sentenceRows);
+      setPendingProfileUpdates(Array.isArray(profileUpdateRows) ? profileUpdateRows : []);
     } catch (err) {
       setApiError(err.message || "Failed to load data from WBC.api.");
     } finally {
@@ -590,6 +612,30 @@ export default function AdminApp({ user, onLogout } = {}) {
     }
   };
 
+  const adminNotifications = useMemo(() => {
+    const list = [];
+    (pendingProfileUpdates || []).forEach((req) => {
+      const fields = (req.changedFields || []).map((f) => f.label).join(", ");
+      list.push({
+        id: `profile-req-${req.requestId}`,
+        severity: "warn",
+        title: `Profile Update: ${req.visitorName} (Visitor #${req.visitorID})`,
+        description: `Pending approval${fields ? `: ${fields}` : ""}.`,
+        route: "admin-visitors-approvals",
+      });
+    });
+    if (metrics.pendingAppointments > 0) {
+      list.push({
+        id: "admin-pending-visits",
+        severity: "warn",
+        title: `${metrics.pendingAppointments} Pending Visit Appointment(s)`,
+        description: "Visitation requests awaiting review.",
+        route: "admin-visitation-appointments",
+      });
+    }
+    return list;
+  }, [pendingProfileUpdates, metrics.pendingAppointments]);
+
   return (
     <AdminLayout
       activeRoute={activeRoute}
@@ -601,8 +647,9 @@ export default function AdminApp({ user, onLogout } = {}) {
         setSearch(value);
         setPage(1);
       }}
-      notifications={[]}
+      notifications={adminNotifications}
       badges={{
+        "admin-visitors-records": pendingProfileUpdates.length,
         "admin-visitation-appointments": metrics.pendingAppointments,
       }}
       user={effectiveUser}
@@ -945,7 +992,7 @@ export default function AdminApp({ user, onLogout } = {}) {
             />
           ) : activeTab === "visitors" ? (
             <VisitorManagement
-              subView="visitors-records"
+              subView={visitorSubView}
               globalSearch={search}
               refreshSignal={refreshSignal}
               onDataChanged={loadAdminData}
@@ -959,6 +1006,11 @@ export default function AdminApp({ user, onLogout } = {}) {
             />
           ) : activeTab === "reports" ? (
             <ReportsAnalyticsDashboard roleTitle="Administrator" />
+          ) : activeTab === "profile" ? (
+            <EmployeeProfile
+              embedded
+              onProfileUpdated={(updatedSession) => setSessionUser(updatedSession)}
+            />
           ) : loading ? (
             <div className="sa-card">
               <div className="sa-state-box">

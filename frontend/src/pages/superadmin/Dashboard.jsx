@@ -18,6 +18,7 @@ import {
   ErrorState,
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
+import { formatAuditDescription } from "../../utils/formatAuditDescription";
 import { unwrapList, wbcApi } from "../../services/wbcApi";
 
 export default function Dashboard({ subView = "dashboard-overview", onNavigate, refreshSignal }) {
@@ -451,7 +452,7 @@ export default function Dashboard({ subView = "dashboard-overview", onNavigate, 
             {
               key: "description",
               header: "Details",
-              render: (r) => r.description || "—",
+              render: (r) => formatAuditDescription(r.description, r.action, r.entityName),
             },
           ]}
         />

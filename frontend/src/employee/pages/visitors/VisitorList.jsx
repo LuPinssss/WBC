@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { Search, Eye, Pencil, UserX, RefreshCw } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
 import { TableSkeleton } from "../../components/Skeleton";
 import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
+import ProfileUpdateApprovalsPanel from "../../../components/visitors/ProfileUpdateApprovalsPanel";
 
 const PAGE_SIZE = 10;
 
@@ -18,12 +19,24 @@ export default function VisitorList() {
   const {
     visitors,
     appointments,
+    pendingProfileUpdates,
     loading,
     error,
     isAdminOrSuperAdmin,
     refreshVisitors,
     deactivateVisitorAccount,
   } = useVisitors();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get("tab") === "approvals" ? "approvals" : "directory";
+  const [activeTab, setActiveTab] = useState(initialTab);
+  const [approvalRefreshSignal, setApprovalRefreshSignal] = useState(0);
+
+  useEffect(() => {
+    if (searchParams.get("tab") === "approvals") {
+      setActiveTab("approvals");
+    }
+  }, [searchParams]);
 
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebouncedValue(query, 180);
@@ -81,13 +94,53 @@ export default function VisitorList() {
           <button
             type="button"
             className="e-btn e-btn-outline"
-            onClick={refreshVisitors}
+            onClick={() => {
+              refreshVisitors();
+              setApprovalRefreshSignal((s) => s + 1);
+            }}
           >
             <RefreshCw size={16} />
             <span>Refresh list</span>
           </button>
         </div>
       </div>
+
+      <div className="e-tabs" role="tablist" aria-label="Visitor sections" style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "directory"}
+          className={`e-tab-btn ${activeTab === "directory" ? "is-active" : ""}`}
+          onClick={() => {
+            setActiveTab("directory");
+            setSearchParams({});
+          }}
+        >
+          Visitor Directory ({visitors.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "approvals"}
+          className={`e-tab-btn ${activeTab === "approvals" ? "is-active" : ""}`}
+          onClick={() => {
+            setActiveTab("approvals");
+            setSearchParams({ tab: "approvals" });
+          }}
+        >
+          Profile Update Approvals
+          {pendingProfileUpdates.length > 0 ? ` (${pendingProfileUpdates.length})` : ""}
+        </button>
+      </div>
+
+      {activeTab === "approvals" ? (
+        <ProfileUpdateApprovalsPanel
+          variant="employee"
+          refreshSignal={approvalRefreshSignal}
+          onDataChanged={refreshVisitors}
+        />
+      ) : (
+        <>
 
       {actionMsg && (
         <div className="e-alert-box" style={{ marginBottom: 14 }}>
@@ -262,6 +315,8 @@ export default function VisitorList() {
           </button>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

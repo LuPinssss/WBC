@@ -360,8 +360,31 @@ export function ConfirmationModal({
   );
 }
 
-export function NotificationPanel({ notifications = [], onSelectRoute }) {
+export function NotificationPanel({
+  notifications,
+  items,
+  onSelectRoute,
+  onNavigate,
+  user,
+}) {
+  const list = Array.isArray(notifications)
+    ? notifications
+    : Array.isArray(items)
+    ? items
+    : [];
+  const navigateFn = onSelectRoute || onNavigate;
+  const userKey = user?.userId ?? user?.userID ?? user?.email ?? "staff";
+  const storageKey = `wbc_read_notifs_${userKey}`;
+
   const [open, setOpen] = useState(false);
+  const [readIds, setReadIds] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
   const wrapRef = useRef(null);
 
   useEffect(() => {
@@ -374,6 +397,33 @@ export function NotificationPanel({ notifications = [], onSelectRoute }) {
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
+  const readSet = new Set(readIds);
+  const unreadCount = list.filter((n, idx) => !readSet.has(n.id || `${n.route}-${idx}`)).length;
+
+  const markRead = (notifId) => {
+    if (!notifId) return;
+    setReadIds((prev) => {
+      if (prev.includes(notifId)) return prev;
+      const next = [...prev.slice(-80), notifId];
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const markAllRead = () => {
+    const allIds = list.map((n, idx) => n.id || `${n.route}-${idx}`);
+    setReadIds(allIds);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(allIds));
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div className="sa-popover-wrap" ref={wrapRef}>
       <button
@@ -383,8 +433,8 @@ export function NotificationPanel({ notifications = [], onSelectRoute }) {
         onClick={() => setOpen((v) => !v)}
       >
         <Bell size={18} />
-        {notifications.length > 0 && (
-          <span className="sa-dot-badge">{notifications.length}</span>
+        {unreadCount > 0 && (
+          <span className="sa-dot-badge">{unreadCount}</span>
         )}
       </button>
 
@@ -392,28 +442,52 @@ export function NotificationPanel({ notifications = [], onSelectRoute }) {
         <div className="sa-popover">
           <div className="sa-popover-head">
             <strong>Operational Alerts</strong>
-            <span className="sa-muted-xs">{notifications.length} active</span>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span className="sa-muted-xs">{unreadCount} unread</span>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  className="sa-btn sa-btn-ghost"
+                  style={{ padding: "2px 6px", fontSize: "0.72rem" }}
+                  onClick={markAllRead}
+                >
+                  Mark all read
+                </button>
+              )}
+            </div>
           </div>
-          {notifications.length === 0 ? (
+          {list.length === 0 ? (
             <div style={{ padding: "14px", fontSize: "0.78rem" }} className="sa-muted">
               No pending administrative alerts.
             </div>
           ) : (
             <div className="sa-notif-list">
-              {notifications.map((n, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className="sa-notif-item"
-                  onClick={() => {
-                    setOpen(false);
-                    if (n.route && onSelectRoute) onSelectRoute(n.route);
-                  }}
-                >
-                  <strong>{n.title}</strong>
-                  <span>{n.description}</span>
-                </button>
-              ))}
+              {list.map((n, idx) => {
+                const nid = n.id || `${n.route}-${idx}`;
+                const isUnread = !readSet.has(nid);
+                return (
+                  <button
+                    key={nid}
+                    type="button"
+                    className="sa-notif-item"
+                    style={{
+                      opacity: isUnread ? 1 : 0.72,
+                      borderLeft: isUnread ? "3px solid #1a237e" : "3px solid transparent",
+                    }}
+                    onClick={() => {
+                      markRead(nid);
+                      setOpen(false);
+                      if (n.route && navigateFn) navigateFn(n.route);
+                    }}
+                  >
+                    <strong>
+                      {isUnread ? "• " : ""}
+                      {n.title}
+                    </strong>
+                    <span>{n.description}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

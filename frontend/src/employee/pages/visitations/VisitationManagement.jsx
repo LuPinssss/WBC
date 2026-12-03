@@ -583,16 +583,28 @@ export default function VisitationManagement() {
                 <dt>Purpose</dt>
                 <dd>{selectedAppt.purpose || "Not specified"}</dd>
               </div>
+              {selectedAppt.approvedByName && (
+                <div className="e-dl-row">
+                  <dt>Reviewed By</dt>
+                  <dd>{selectedAppt.approvedByName}</dd>
+                </div>
+              )}
               {selectedAppt.checkInTime && (
                 <div className="e-dl-row">
-                  <dt>Check-In Time</dt>
-                  <dd>{String(selectedAppt.checkInTime)}</dd>
+                  <dt>Actual Check-In Time</dt>
+                  <dd>
+                    {new Date(selectedAppt.checkInTime).toLocaleString()}
+                    {selectedAppt.checkedInByName ? ` (by ${selectedAppt.checkedInByName})` : ""}
+                  </dd>
                 </div>
               )}
               {selectedAppt.checkOutTime && (
                 <div className="e-dl-row">
-                  <dt>Check-Out Time</dt>
-                  <dd>{String(selectedAppt.checkOutTime)}</dd>
+                  <dt>Actual Check-Out Time</dt>
+                  <dd>
+                    {new Date(selectedAppt.checkOutTime).toLocaleString()}
+                    {selectedAppt.checkedOutByName ? ` (by ${selectedAppt.checkedOutByName})` : ""}
+                  </dd>
                 </div>
               )}
               {selectedAppt.rejection && (

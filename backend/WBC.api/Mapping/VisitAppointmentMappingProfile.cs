@@ -8,7 +8,15 @@ public class VisitAppointmentMappingProfile : Profile
 {
     public VisitAppointmentMappingProfile()
     {
-        CreateMap<visitappointment, VisitAppointmentResponseDto>();
+        CreateMap<visitappointment, VisitAppointmentResponseDto>()
+            .ForMember(dest => dest.ApprovedByName,
+                opt => opt.MapFrom(src =>
+                    src.ApprovedByUser != null
+                        ? $"{src.ApprovedByUser.FirstName} {src.ApprovedByUser.LastName}".Trim()
+                        : null))
+            .ForMember(dest => dest.CheckedInByName, opt => opt.Ignore())
+            .ForMember(dest => dest.CheckedOutByName, opt => opt.Ignore())
+            .ForMember(dest => dest.RejectionReason, opt => opt.Ignore());
 
         CreateMap<CreateVisitAppointmentDto, visitappointment>()
             .ForMember(dest => dest.AppointmentID,

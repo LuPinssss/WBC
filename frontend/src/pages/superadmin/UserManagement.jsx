@@ -5,14 +5,26 @@ import {
   DataTable,
   DetailsModal,
   FilterDropdown,
+  Pagination,
   SearchBar,
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
 import { unwrapList, wbcApi } from "../../services/wbcApi";
 
-const ROLE_OPTIONS = ["Super Admin", "Administrator", "Personnel", "Visitor"];
+const ALL_ROLE_OPTIONS = ["Super Admin", "Administrator", "Personnel", "Visitor"];
+const ADMIN_ROLE_OPTIONS = ["Personnel", "Visitor"];
 
-export default function UserManagement({ subView = "users-list", currentUser, globalSearch = "", refreshSignal }) {
+export default function UserManagement({
+  subView = "users-list",
+  currentUser,
+  globalSearch = "",
+  refreshSignal,
+  onDataChanged,
+}) {
+  const callerRole = String(currentUser?.role || currentUser?.Role || "").trim().toLowerCase();
+  const isAdminScoped = callerRole === "administrator";
+  const assignableRoleOptions = isAdminScoped ? ADMIN_ROLE_OPTIONS : ALL_ROLE_OPTIONS;
+
   const [users, setUsers] = useState([]);
   const [roles, setRoles] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -22,6 +34,10 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
+  const [regDateFilter, setRegDateFilter] = useState("");
+  const [sortOrder, setSortOrder] = useState("newest");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const [selectedUser, setSelectedUser] = useState(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -46,7 +62,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
     try {
       const [usersRes, rolesRes] = await Promise.allSettled([
         wbcApi.users.getAll(),
-        wbcApi.roles.getAll(),
+        wbcApi.users.assignableRoles(),
       ]);
       if (usersRes.status === "rejected") {
         throw usersRes.reason;
@@ -97,7 +113,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
   }, [users, roles]);
 
   const filteredUsers = useMemo(() => {
-    return normalizedUsers.filter((u) => {
+    const list = normalizedUsers.filter((u) => {
       if (subView === "users-login-activity" && u._failedAttempts === 0 && !u._isLocked && !u.lastLoginAt) {
         // Still allow viewing all users if none have explicit login counters
       }
@@ -106,18 +122,57 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       if (statusFilter === "Inactive" && (u._isActive || u._isPending)) return false;
       if (statusFilter === "Pending Approval" && !u._isPending) return false;
       if (statusFilter === "Locked" && !u._isLocked) return false;
+      if (regDateFilter) {
+        const createdIso = u.createdAt ? String(u.createdAt).slice(0, 10) : "";
+        if (createdIso !== regDateFilter) return false;
+      }
       if (effectiveSearch) {
         const hay = `${u._id} ${u._fullName} ${u.email || ""} ${u._roleName}`.toLowerCase();
         if (!hay.includes(effectiveSearch)) return false;
       }
       return true;
     });
-  }, [normalizedUsers, roleFilter, statusFilter, effectiveSearch, subView]);
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortOrder === "oldest") {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return ta - tb || Number(a._id) - Number(b._id);
+      }
+      if (sortOrder === "name-asc") {
+        return a._fullName.localeCompare(b._fullName);
+      }
+      if (sortOrder === "name-desc") {
+        return b._fullName.localeCompare(a._fullName);
+      }
+      // newest
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tb - ta || Number(b._id) - Number(a._id);
+    });
+    return sorted;
+  }, [normalizedUsers, roleFilter, statusFilter, regDateFilter, sortOrder, effectiveSearch, subView]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedUsers = useMemo(
+    () => filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [filteredUsers, safePage, pageSize]
+  );
 
   const isCurrentSelf = (u) => {
     if (!currentUser) return false;
-    if (currentUser.userId && Number(u._id) === Number(currentUser.userId)) return true;
+    const myId = currentUser.userId ?? currentUser.userID ?? currentUser.UserID;
+    if (myId && Number(u._id) === Number(myId)) return true;
     if (currentUser.email && u.email && u.email.toLowerCase() === currentUser.email.toLowerCase()) return true;
+    return false;
+  };
+
+  const isProtectedAccount = (u) => {
+    const targetRole = String(u?._roleName || "").toLowerCase();
+    if (targetRole === "super admin") return true;
+    if (isAdminScoped && (targetRole === "administrator" || isCurrentSelf(u))) return true;
     return false;
   };
 
@@ -173,6 +228,16 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       }
     }
 
+    if (editingUser && isProtectedAccount(editingUser)) {
+      setFormError("This account is protected and cannot be modified through User Management.");
+      return;
+    }
+
+    if (isAdminScoped && !ADMIN_ROLE_OPTIONS.includes(form.roleName)) {
+      setFormError("Administrators can only assign Personnel or Visitor roles.");
+      return;
+    }
+
     if (editingUser && isCurrentSelf(editingUser) && form.roleName !== "Super Admin") {
       setFormError("Safety rule: You cannot downgrade your own Super Admin role.");
       return;
@@ -207,6 +272,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       }
       setEditorOpen(false);
       await loadData();
+      onDataChanged?.();
     } catch (err) {
       setFormError(err.message || "Failed to save user account.");
     } finally {
@@ -227,6 +293,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       }
       setConfirmAction(null);
       await loadData();
+      onDataChanged?.();
     } catch (err) {
       setError(err.message || "Account status update failed.");
       setConfirmAction(null);
@@ -289,7 +356,9 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
                 : "System User Accounts"}
             </h3>
             <p className="sa-card-sub">
-              Manage Super Admin, Administrator, Personnel, and Visitor accounts enforced via UsersController.
+              {isAdminScoped
+                ? "Manage Personnel and Visitor accounts, account status, and approvals."
+                : "Manage Super Admin (protected), Administrator, Personnel, and Visitor accounts enforced via UsersController."}
             </p>
           </div>
           <button type="button" className="sa-btn sa-btn-primary" onClick={openCreateModal}>
@@ -325,21 +394,55 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
         <div className="sa-toolbar">
           <SearchBar
             value={search}
-            onChange={setSearch}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
             placeholder="Search by name, email, or user ID..."
           />
           <div className="sa-toolbar-filters">
             <FilterDropdown
               label="Role"
               value={roleFilter}
-              onChange={setRoleFilter}
-              options={["All", ...ROLE_OPTIONS]}
+              onChange={(val) => {
+                setRoleFilter(val);
+                setPage(1);
+              }}
+              options={["All", ...assignableRoleOptions]}
             />
             <FilterDropdown
               label="Status"
               value={statusFilter}
-              onChange={setStatusFilter}
+              onChange={(val) => {
+                setStatusFilter(val);
+                setPage(1);
+              }}
               options={["All", "Active", "Inactive", "Pending Approval", "Locked"]}
+            />
+            <label className="sa-filter-group">
+              <span>Registered</span>
+              <input
+                type="date"
+                value={regDateFilter}
+                onChange={(e) => {
+                  setRegDateFilter(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </label>
+            <FilterDropdown
+              label="Sort"
+              value={sortOrder}
+              onChange={(val) => {
+                setSortOrder(val);
+                setPage(1);
+              }}
+              options={[
+                { value: "newest", label: "Newest First" },
+                { value: "oldest", label: "Oldest First" },
+                { value: "name-asc", label: "Name A–Z" },
+                { value: "name-desc", label: "Name Z–A" },
+              ]}
             />
           </div>
         </div>
@@ -348,7 +451,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
           loading={loading}
           error={error}
           onRetry={loadData}
-          rows={filteredUsers}
+          rows={pagedUsers}
           keyField="_id"
           emptyTitle="No matching users found"
           emptyDescription="Adjust your search query or role/status filters."
@@ -361,6 +464,9 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
                 <div>
                   <strong>{u._fullName}</strong>
                   {isCurrentSelf(u) && <span className="sa-chip sa-chip-self">You</span>}
+                  {String(u._roleName || "").toLowerCase() === "super admin" && (
+                    <span className="sa-chip">Protected</span>
+                  )}
                   <div className="sa-muted-xs">{u.email || "No email"}</div>
                 </div>
               ),
@@ -399,6 +505,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
               header: "Actions",
               render: (u) => {
                 const self = isCurrentSelf(u);
+                const protectedAcct = isProtectedAccount(u);
                 return (
                   <div className="sa-row-actions">
                     <button
@@ -411,32 +518,41 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
                     <button
                       type="button"
                       className="sa-btn sa-btn-ghost"
+                      disabled={protectedAcct}
+                      title={protectedAcct ? "Protected account cannot be modified" : "Edit user"}
                       onClick={() => openEditModal(u)}
                     >
                       Edit
                     </button>
-                    <button
-                      type="button"
-                      className="sa-btn sa-btn-ghost"
-                      onClick={() => {
-                        setResetTarget(u);
-                        setNewPassword("");
-                        setFormError("");
-                      }}
-                      title="Reset Password"
-                    >
-                      <KeyRound size={14} />
-                    </button>
+                    {!isAdminScoped && (
+                      <button
+                        type="button"
+                        className="sa-btn sa-btn-ghost"
+                        disabled={protectedAcct}
+                        onClick={() => {
+                          setResetTarget(u);
+                          setNewPassword("");
+                          setFormError("");
+                        }}
+                        title={protectedAcct ? "Protected Super Admin account" : "Reset Password"}
+                      >
+                        <KeyRound size={14} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`sa-btn ${u._isActive ? "sa-btn-danger-outline" : "sa-btn-ghost"}`}
-                      disabled={self}
+                      disabled={self || protectedAcct}
                       title={
-                        self
-                          ? "Cannot deactivate your own Super Admin account"
+                        protectedAcct
+                          ? "Super Admin accounts are protected"
+                          : self
+                          ? "Cannot deactivate your own account"
                           : u._isPending
                           ? "Approve this account"
-                          : undefined
+                          : u._isActive
+                          ? "Deactivate account"
+                          : "Activate account"
                       }
                       onClick={() =>
                         setConfirmAction({
@@ -452,6 +568,18 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
               },
             },
           ]}
+        />
+
+        <Pagination
+          currentPage={safePage}
+          totalPages={totalPages}
+          totalRecords={filteredUsers.length}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
         />
       </div>
 
@@ -560,7 +688,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
               disabled={editingUser && isCurrentSelf(editingUser)}
               onChange={(e) => setForm({ ...form, roleName: e.target.value })}
             >
-              {ROLE_OPTIONS.map((r) => (
+              {assignableRoleOptions.map((r) => (
                 <option key={r} value={r}>
                   {r}
                 </option>

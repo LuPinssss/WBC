@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, Eye, EyeOff, Pencil, User } from "lucide-react";
 import { useVisitors } from "../../data/VisitorContext";
 import { usePrisoners, formatDisplayId } from "../../data/PrisonerContext";
@@ -7,6 +7,8 @@ import { DetailSkeleton } from "../../components/Skeleton";
 
 export default function VisitorDetails() {
   const { id } = useParams();
+  const location = useLocation();
+  const noticeMsg = location.state?.notice || "";
   const numId = Number(id);
   const { visitors, appointments, loading, error, revealVerificationId } = useVisitors();
   const { prisoners } = usePrisoners();
@@ -102,6 +104,12 @@ export default function VisitorDetails() {
           </Link>
         </div>
       </div>
+
+      {noticeMsg && (
+        <div className="e-alert-box" role="status" style={{ marginBottom: 16 }}>
+          {noticeMsg}
+        </div>
+      )}
 
       <div className="e-detail-grid" style={{ marginBottom: 20 }}>
         <section className="e-card">

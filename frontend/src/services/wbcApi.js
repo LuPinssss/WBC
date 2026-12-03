@@ -198,6 +198,12 @@ export const wbcApi = {
         method: "POST",
         body: JSON.stringify(data),
       }),
+    me: () => request("/api/Auth/me"),
+    updateMe: (data) =>
+      request("/api/Auth/me", {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
     changePassword: (data) =>
       request("/api/Auth/change-password", {
         method: "POST",
@@ -209,6 +215,7 @@ export const wbcApi = {
   users: {
     getAll: () => request("/api/Users"),
     getById: (id) => request(`/api/Users/${id}`),
+    assignableRoles: () => request("/api/Users/assignable-roles"),
     create: (data) =>
       request("/api/Users", {
         method: "POST",
@@ -354,6 +361,22 @@ export const wbcApi = {
      * Logs VIEW_VERIFICATION_ID in backend AuditLogs. Never cache in localStorage.
      */
     getVerificationId: (id) => request(`/api/Visitors/${id}/verification-id`),
+    updateVerification: (id, data) =>
+      request(`/api/Visitors/${id}/verification`, {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
+    deactivate: (id) =>
+      request(`/api/Visitors/${id}`, {
+        method: "DELETE",
+      }),
+    getProfileUpdateRequests: (status = "") =>
+      request(`/api/Visitors/profile-update-requests${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+    decideProfileUpdateRequest: (requestId, approve, data = {}) =>
+      request(`/api/Visitors/profile-update-requests/${requestId}/decision?approve=${Boolean(approve)}`, {
+        method: "PUT",
+        body: JSON.stringify(data),
+      }),
   },
 
   // 9. VisitAppointmentsController (/api/VisitAppointments)
@@ -370,13 +393,15 @@ export const wbcApi = {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    approve: (id) =>
+    approve: (id, data = null) =>
       request(`/api/VisitAppointments/${id}/decision?approve=true`, {
         method: "PUT",
+        ...(data ? { body: JSON.stringify(data) } : {}),
       }),
-    reject: (id) =>
+    reject: (id, data = {}) =>
       request(`/api/VisitAppointments/${id}/decision?approve=false`, {
         method: "PUT",
+        body: JSON.stringify(data),
       }),
     checkIn: (id) =>
       request(`/api/VisitAppointments/${id}/check-in`, {
@@ -415,8 +440,8 @@ export const wbcApi = {
 
   // 11. AuditLogsController (/api/AuditLogs)
   auditLogs: {
-    getAll: (page = 1, pageSize = 20) =>
-      request(`/api/AuditLogs?page=${page}&pageSize=${pageSize}`),
+    getAll: (page = 1, pageSize = 20, sort = "newest") =>
+      request(`/api/AuditLogs?page=${page}&pageSize=${pageSize}&sort=${encodeURIComponent(sort)}`),
     getById: (id) => request(`/api/AuditLogs/${id}`),
   },
 

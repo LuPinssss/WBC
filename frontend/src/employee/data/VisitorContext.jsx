@@ -73,6 +73,7 @@ export function VisitorProvider({ children }) {
 
   const [visitors, setVisitors] = useState([]);
   const [appointments, setAppointments] = useState([]);
+  const [pendingProfileUpdates, setPendingProfileUpdates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -80,18 +81,21 @@ export function VisitorProvider({ children }) {
     setLoading(true);
     setError("");
     try {
-      const [vRes, aRes] = await Promise.all([
+      const [vRes, aRes, pRes] = await Promise.all([
         apiRequest("/api/Visitors"),
         apiRequest("/api/VisitAppointments").catch(() => ({ data: [] })),
+        apiRequest("/api/Visitors/profile-update-requests?status=Pending").catch(() => ({ data: [] })),
       ]);
 
       const vList = Array.isArray(vRes.data) ? vRes.data.map(normalizeVisitor) : [];
       const aList = Array.isArray(aRes.data)
         ? aRes.data.map(normalizeAppointment)
         : [];
+      const pList = Array.isArray(pRes.data) ? pRes.data : [];
 
       setVisitors(vList);
       setAppointments(aList);
+      setPendingProfileUpdates(pList);
     } catch (err) {
       setError(err.message || "Failed to load visitors.");
     } finally {
@@ -175,6 +179,7 @@ export function VisitorProvider({ children }) {
       value={{
         visitors,
         appointments,
+        pendingProfileUpdates,
         loading,
         error,
         isAdminOrSuperAdmin,

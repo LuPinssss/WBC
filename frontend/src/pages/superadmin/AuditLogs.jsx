@@ -9,6 +9,7 @@ import {
   StatusBadge,
 } from "../../components/superadmin/SuperAdminUI";
 import { unwrapList, wbcApi } from "../../services/wbcApi";
+import { formatAuditDescription } from "../../utils/formatAuditDescription";
 
 export default function AuditLogs({ subView = "system-audit", globalSearch = "", refreshSignal }) {
   const [logs, setLogs] = useState([]);
@@ -25,14 +26,15 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
   const [search, setSearch] = useState("");
   const [actionFilter, setActionFilter] = useState("All");
   const [dateFilter, setDateFilter] = useState("");
+  const [sortOrder, setSortOrder] = useState("newest");
   const [selectedLog, setSelectedLog] = useState(null);
 
-  const loadData = useCallback(async (page = 1, pageSize = 20) => {
+  const loadData = useCallback(async (page = 1, pageSize = 20, sort = "newest") => {
     setLoading(true);
     setError("");
     try {
       const [logsRes, usersRes] = await Promise.allSettled([
-        wbcApi.auditLogs.getAll(page, pageSize),
+        wbcApi.auditLogs.getAll(page, pageSize, sort),
         wbcApi.users.getAll(),
       ]);
 
@@ -54,8 +56,8 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
   }, []);
 
   useEffect(() => {
-    loadData(pagination.currentPage, pagination.pageSize);
-  }, [loadData, pagination.currentPage, pagination.pageSize, refreshSignal]);
+    loadData(pagination.currentPage, pagination.pageSize, sortOrder);
+  }, [loadData, pagination.currentPage, pagination.pageSize, sortOrder, refreshSignal]);
 
   const distinctActions = useMemo(() => {
     const set = new Set(logs.map((l) => l.action).filter(Boolean));
@@ -70,7 +72,8 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
       if (dateFilter && l.createdAt && !String(l.createdAt).startsWith(dateFilter)) return false;
       if (effectiveSearch) {
         const actor = l.userName || l.user?.fullName || l.user?.email || "";
-        const hay = `${l.auditLogID ?? ""} ${actor} ${l.action || ""} ${l.entityName || ""} ${l.description || ""}`.toLowerCase();
+        const formatted = formatAuditDescription(l.description, l.action, l.entityName);
+        const hay = `${l.auditLogID ?? ""} ${actor} ${l.action || ""} ${l.entityName || ""} ${formatted}`.toLowerCase();
         if (!hay.includes(effectiveSearch)) return false;
       }
       return true;
@@ -179,6 +182,18 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
               onChange={setActionFilter}
               options={distinctActions}
             />
+            <FilterDropdown
+              label="Sort"
+              value={sortOrder}
+              onChange={(val) => {
+                setSortOrder(val);
+                setPagination((prev) => ({ ...prev, currentPage: 1 }));
+              }}
+              options={[
+                { value: "newest", label: "Newest First" },
+                { value: "oldest", label: "Oldest First" },
+              ]}
+            />
             <label className="sa-filter-group">
               <span>Date</span>
               <input type="date" value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
@@ -189,7 +204,7 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
         <DataTable
           loading={loading}
           error={error}
-          onRetry={() => loadData(pagination.currentPage, pagination.pageSize)}
+          onRetry={() => loadData(pagination.currentPage, pagination.pageSize, sortOrder)}
           rows={filteredLogs}
           keyField={(l, i) => l.auditLogID ?? l.auditLogId ?? i}
           emptyTitle="No audit log entries match your filter"
@@ -223,7 +238,7 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
             {
               key: "description",
               header: "Description",
-              render: (l) => l.description || "—",
+              render: (l) => formatAuditDescription(l.description, l.action, l.entityName),
             },
             {
               key: "details",
@@ -290,18 +305,18 @@ export default function AuditLogs({ subView = "system-audit", globalSearch = "",
             </div>
             <div>
               <h4>Description</h4>
-              <p>{selectedLog.description || "—"}</p>
+              <p>{formatAuditDescription(selectedLog.description, selectedLog.action, selectedLog.entityName)}</p>
             </div>
             {(selectedLog.oldValues || selectedLog.previousValues) && (
               <div>
                 <h4>Previous Values</h4>
-                <pre className="sa-code-block">{selectedLog.oldValues || selectedLog.previousValues}</pre>
+                <p>{formatAuditDescription(selectedLog.oldValues || selectedLog.previousValues, selectedLog.action, selectedLog.entityName)}</p>
               </div>
             )}
             {(selectedLog.newValues || selectedLog.updatedValues) && (
               <div>
                 <h4>Updated Values</h4>
-                <pre className="sa-code-block">{selectedLog.newValues || selectedLog.updatedValues}</pre>
+                <p>{formatAuditDescription(selectedLog.newValues || selectedLog.updatedValues, selectedLog.action, selectedLog.entityName)}</p>
               </div>
             )}
           </div>

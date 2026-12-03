@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, Link, Outlet } from "react-router-dom";
+import { NavLink, Link, Outlet, useNavigate } from "react-router-dom";
 import {
+  Bell,
   PanelLeft,
   Sun,
   Moon,
@@ -15,7 +16,9 @@ import {
 } from "lucide-react";
 import { EMPLOYEE_NAV_ITEMS } from "../constants/navigation";
 import { usePrisoners } from "../data/PrisonerContext";
+import { useVisitors } from "../data/VisitorContext";
 import { clearStoredSession } from "../../services/wbcApi";
+import { getAuthSession } from "../data/apiClient";
 
 const THEME_STORAGE_KEY = "wbc_employee_theme";
 
@@ -392,10 +395,167 @@ function ProfileMenu({ officer, initials }) {
   );
 }
 
+/* ---------- Notification bell ---------- */
+function EmployeeNotifications({ pendingProfileUpdates = [] }) {
+  const navigate = useNavigate();
+  const session = getAuthSession();
+  const storageKey = `wbc_emp_read_notifs_${session?.userID ?? session?.email ?? "staff"}`;
+
+  const [open, setOpen] = useState(false);
+  const [readIds, setReadIds] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function onDown(e) {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    }
+    function onKey(e) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const readSet = new Set(readIds);
+  const items = pendingProfileUpdates.map((r) => ({
+    id: `profile-req-${r.requestId}`,
+    title: `${r.visitorName} (Visitor #${r.visitorID})`,
+    description: `Profile update pending: ${(r.changedFields || []).map((f) => f.label).join(", ") || "Details changed"}`,
+    submittedAt: r.submittedAt,
+  }));
+  const unreadCount = items.filter((n) => !readSet.has(n.id)).length;
+
+  const markRead = (id) => {
+    setReadIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev.slice(-80), id];
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  return (
+    <div className="e-profile-menu" ref={ref}>
+      <button
+        type="button"
+        className="e-icon-btn"
+        aria-label="Notifications"
+        title="Pending approval notifications"
+        onClick={() => setOpen((o) => !o)}
+        style={{ position: "relative" }}
+      >
+        <Bell size={19} aria-hidden="true" />
+        {unreadCount > 0 && (
+          <span
+            style={{
+              position: "absolute",
+              top: "2px",
+              right: "2px",
+              minWidth: "16px",
+              height: "16px",
+              padding: "0 4px",
+              borderRadius: "999px",
+              background: "#c62828",
+              color: "#fff",
+              fontSize: "10px",
+              fontWeight: 700,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            {unreadCount}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          className="e-menu"
+          role="menu"
+          style={{ width: "310px", maxHeight: "360px", overflowY: "auto", padding: "8px" }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              padding: "6px 8px 8px",
+              borderBottom: "1px solid var(--e-border)",
+              marginBottom: "6px",
+              fontSize: "12px",
+            }}
+          >
+            <strong>Notifications</strong>
+            <span className="e-soft">{items.length} pending</span>
+          </div>
+
+          {items.length === 0 ? (
+            <div className="e-soft" style={{ padding: "12px 8px", fontSize: "12px" }}>
+              No pending visitor profile updates.
+            </div>
+          ) : (
+            items.map((item) => {
+              const isUnread = !readSet.has(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  className="e-menu-item"
+                  style={{
+                    flexDirection: "column",
+                    alignItems: "flex-start",
+                    gap: "2px",
+                    opacity: isUnread ? 1 : 0.72,
+                    borderLeft: isUnread ? "3px solid var(--e-indigo)" : "3px solid transparent",
+                  }}
+                  onClick={() => {
+                    markRead(item.id);
+                    setOpen(false);
+                    navigate("/employee/visitors?tab=approvals");
+                  }}
+                >
+                  <strong style={{ fontSize: "12px" }}>
+                    {isUnread ? "• " : ""}
+                    {item.title}
+                  </strong>
+                  <span className="e-soft" style={{ fontSize: "11px", textAlign: "left" }}>
+                    {item.description}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------- Layout ---------- */
 export default function EmployeeLayout({ theme: externalTheme, onToggleTheme }) {
   const { currentOfficer, pendingApprovals = 0 } = usePrisoners();
-  const badgeCounts = { pendingApprovals };
+  const { pendingProfileUpdates = [] } = useVisitors();
+  const badgeCounts = {
+    pendingApprovals,
+    pendingProfileUpdates: pendingProfileUpdates.length,
+  };
 
   const [collapsed, setCollapsed] = useState(false);
   const [internalTheme, setInternalTheme] = useState(() => {
@@ -520,6 +680,8 @@ export default function EmployeeLayout({ theme: externalTheme, onToggleTheme }) 
             >
               {activeTheme === "dark" ? <Sun size={19} /> : <Moon size={19} />}
             </button>
+
+            <EmployeeNotifications pendingProfileUpdates={pendingProfileUpdates} />
 
             <ProfileMenu officer={currentOfficer} initials={initials} />
           </div>

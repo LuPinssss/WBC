@@ -170,6 +170,12 @@ public class VisitAppointmentsController : ControllerBase
         });
     }
 
+    public sealed class DecideAppointmentDto
+    {
+        public string? Reason { get; set; }
+        public string? Remarks { get; set; }
+    }
+
     // GET: api/VisitAppointments
     [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpGet]
@@ -178,11 +184,15 @@ public class VisitAppointmentsController : ControllerBase
     {
         var appointments = await _context.visitappointments
             .AsNoTracking()
+            .Include(a => a.ApprovedByUser)
+            .OrderByDescending(a => a.AppointmentDate)
+            .ThenByDescending(a => a.AppointmentID)
             .ToListAsync();
 
-        return Ok(
-            _mapper.Map<IEnumerable<VisitAppointmentResponseDto>>(
-                appointments));
+        var dtos = _mapper.Map<List<VisitAppointmentResponseDto>>(appointments);
+        await AttachAppointmentAuditDetailsAsync(dtos);
+
+        return Ok(dtos);
     }
 
     // GET: api/VisitAppointments/my
@@ -206,9 +216,14 @@ public class VisitAppointmentsController : ControllerBase
             .AsNoTracking()
             .Where(a => a.VisitorID == visitor.VisitorID)
             .Include(a => a.Prisoner)
+            .Include(a => a.ApprovedByUser)
             .OrderByDescending(a => a.AppointmentDate)
             .ThenByDescending(a => a.AppointmentID)
             .ToListAsync();
+
+        var mappedDtos = _mapper.Map<List<VisitAppointmentResponseDto>>(rows);
+        await AttachAppointmentAuditDetailsAsync(mappedDtos);
+        var auditById = mappedDtos.ToDictionary(d => d.AppointmentID);
 
         var result = rows.Select(a =>
         {
@@ -218,6 +233,7 @@ public class VisitAppointmentsController : ControllerBase
             var prisonerName = a.Prisoner != null
                 ? $"{a.Prisoner.FirstName} {a.Prisoner.LastName}".Trim()
                 : $"Prisoner #{a.PrisonerID}";
+            auditById.TryGetValue(a.AppointmentID, out var auditInfo);
 
             return new
             {
@@ -232,9 +248,13 @@ public class VisitAppointmentsController : ControllerBase
                 a.Purpose,
                 a.Status,
                 a.ApprovedByUserID,
+                ApprovedByName = auditInfo?.ApprovedByName,
                 a.ApprovedAt,
                 a.CheckInTime,
+                CheckedInByName = auditInfo?.CheckedInByName,
                 a.CheckOutTime,
+                CheckedOutByName = auditInfo?.CheckedOutByName,
+                RejectionReason = auditInfo?.RejectionReason,
                 a.CreatedAt
             };
         });
@@ -353,6 +373,7 @@ public class VisitAppointmentsController : ControllerBase
     {
         var appointment = await _context.visitappointments
             .AsNoTracking()
+            .Include(a => a.ApprovedByUser)
             .FirstOrDefaultAsync(a => a.AppointmentID == id);
 
         if (appointment == null)
@@ -381,8 +402,10 @@ public class VisitAppointmentsController : ControllerBase
                 return Forbid();
         }
 
-        return Ok(
-            _mapper.Map<VisitAppointmentResponseDto>(appointment));
+        var dto = _mapper.Map<VisitAppointmentResponseDto>(appointment);
+        await AttachAppointmentAuditDetailsAsync(new List<VisitAppointmentResponseDto> { dto });
+
+        return Ok(dto);
     }
 
     // POST: api/VisitAppointments
@@ -421,27 +444,32 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
-        var visitor = await _context.visitors
-            .FromSqlInterpolated(
-                $"SELECT * FROM visitors WHERE UserID = {userID.Value} FOR UPDATE")
-            .FirstOrDefaultAsync();
-
-        if (visitor == null ||
-            visitor.VerificationStatus != "Verified")
-        {
-            return BadRequest(new
-            {
-                message = "A verified visitor profile is required."
-            });
-        }
-
         var accountIsActive = await _context.users
             .AnyAsync(u =>
                 u.UserID == userID.Value &&
                 u.IsActive == true);
 
         if (!accountIsActive)
-            return Forbid();
+        {
+            return StatusCode(403, new
+            {
+                message = "Inactive visitor accounts cannot book visitation appointments."
+            });
+        }
+
+        var visitor = await _context.visitors
+            .FromSqlInterpolated(
+                $"SELECT * FROM visitors WHERE UserID = {userID.Value} FOR UPDATE")
+            .FirstOrDefaultAsync();
+
+        if (visitor == null ||
+            !string.Equals(visitor.VerificationStatus, "Verified", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(403, new
+            {
+                message = "Only verified visitor accounts can book appointments. Pending, rejected, or unverified visitors cannot book."
+            });
+        }
 
         var hasConflict = await HasScheduleConflict(
             prisoner.PrisonerID,
@@ -742,16 +770,26 @@ public class VisitAppointmentsController : ControllerBase
     }
 
     // PUT: api/VisitAppointments/{id}/decision?approve=true
-    [Authorize(Roles = "Super Admin,Administrator")]
+    [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     [HttpPut("{id}/decision")]
     public async Task<IActionResult> DecideAppointment(
         int id,
-        [FromQuery] bool approve)
+        [FromQuery] bool approve,
+        [FromBody] DecideAppointmentDto? dto = null)
     {
         var userID = GetCurrentUserID();
 
         if (userID == null)
             return Unauthorized();
+
+        var reason = (dto?.Reason ?? dto?.Remarks ?? string.Empty).Trim();
+        if (!approve && string.IsNullOrWhiteSpace(reason))
+        {
+            return BadRequest(new
+            {
+                message = "A rejection reason is required when rejecting an appointment."
+            });
+        }
 
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
@@ -813,7 +851,8 @@ public class VisitAppointmentsController : ControllerBase
         {
             appointment.Status,
             appointment.ApprovedByUserID,
-            appointment.ApprovedAt
+            appointment.ApprovedAt,
+            reason = !approve ? reason : (!string.IsNullOrWhiteSpace(reason) ? reason : null)
         };
 
         await _auditLogService.LogAsync(
@@ -829,7 +868,9 @@ public class VisitAppointmentsController : ControllerBase
         {
             message = approve
                 ? "Appointment successfully approved."
-                : "Appointment successfully rejected."
+                : "Appointment successfully rejected.",
+            status = appointment.Status,
+            rejectionReason = !approve ? reason : null
         });
     }
 
@@ -839,6 +880,8 @@ public class VisitAppointmentsController : ControllerBase
     public async Task<IActionResult> CheckInVisitor(int id)
     {
         var userID = GetCurrentUserID();
+        if (userID == null)
+            return Unauthorized();
 
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
@@ -898,7 +941,9 @@ public class VisitAppointmentsController : ControllerBase
 
         return Ok(new
         {
-            message = "Visitor successfully checked in."
+            message = "Visitor successfully checked in.",
+            status = appointment.Status,
+            checkInTime = appointment.CheckInTime
         });
     }
 
@@ -908,6 +953,8 @@ public class VisitAppointmentsController : ControllerBase
     public async Task<IActionResult> CheckOutVisitor(int id)
     {
         var userID = GetCurrentUserID();
+        if (userID == null)
+            return Unauthorized();
 
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
@@ -923,7 +970,7 @@ public class VisitAppointmentsController : ControllerBase
                 message = "Appointment not found."
             });
 
-        if (appointment.Status != "CheckedIn")
+        if (appointment.Status != "CheckedIn" || appointment.CheckInTime == null)
         {
             return BadRequest(new
             {
@@ -940,13 +987,22 @@ public class VisitAppointmentsController : ControllerBase
             });
         }
 
+        var nowUtc = DateTime.UtcNow;
+        if (nowUtc < appointment.CheckInTime.Value)
+        {
+            return BadRequest(new
+            {
+                message = "Check-out time cannot be earlier than check-in time."
+            });
+        }
+
         var oldValues = new
         {
             appointment.Status,
             appointment.CheckOutTime
         };
 
-        appointment.CheckOutTime = DateTime.UtcNow;
+        appointment.CheckOutTime = nowUtc;
         appointment.Status = "Completed";
 
         await _context.SaveChangesAsync();
@@ -968,7 +1024,84 @@ public class VisitAppointmentsController : ControllerBase
 
         return Ok(new
         {
-            message = "Visitor successfully checked out."
+            message = "Visitor successfully checked out.",
+            status = appointment.Status,
+            checkOutTime = appointment.CheckOutTime
         });
+    }
+
+    private async Task AttachAppointmentAuditDetailsAsync(List<VisitAppointmentResponseDto> dtos)
+    {
+        if (dtos.Count == 0) return;
+
+        var appointmentIds = dtos.Select(d => d.AppointmentID).Distinct().ToList();
+        var logs = await _context.auditlogs
+            .AsNoTracking()
+            .Include(a => a.User)
+            .Where(a => a.EntityName == "VisitAppointment" &&
+                        a.EntityID != null &&
+                        appointmentIds.Contains(a.EntityID.Value) &&
+                        (a.Action == "REJECT" || a.Action == "CHECK_IN" || a.Action == "CHECK_OUT"))
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.AuditLogID)
+            .ToListAsync();
+
+        var rejectReasons = new Dictionary<int, string>();
+        var checkedInBy = new Dictionary<int, string>();
+        var checkedOutBy = new Dictionary<int, string>();
+
+        foreach (var log in logs)
+        {
+            var id = log.EntityID!.Value;
+            var actorName = log.User != null
+                ? $"{log.User.FirstName} {log.User.LastName}".Trim()
+                : null;
+
+            if (log.Action == "REJECT" && !rejectReasons.ContainsKey(id))
+            {
+                var reason = ExtractReasonFromAuditDescription(log.Description);
+                if (!string.IsNullOrWhiteSpace(reason))
+                    rejectReasons[id] = reason;
+            }
+            else if (log.Action == "CHECK_IN" && !checkedInBy.ContainsKey(id) && !string.IsNullOrWhiteSpace(actorName))
+            {
+                checkedInBy[id] = actorName;
+            }
+            else if (log.Action == "CHECK_OUT" && !checkedOutBy.ContainsKey(id) && !string.IsNullOrWhiteSpace(actorName))
+            {
+                checkedOutBy[id] = actorName;
+            }
+        }
+
+        foreach (var dto in dtos)
+        {
+            if (rejectReasons.TryGetValue(dto.AppointmentID, out var reason))
+                dto.RejectionReason = reason;
+            if (checkedInBy.TryGetValue(dto.AppointmentID, out var inBy))
+                dto.CheckedInByName = inBy;
+            if (checkedOutBy.TryGetValue(dto.AppointmentID, out var outBy))
+                dto.CheckedOutByName = outBy;
+        }
+    }
+
+    private static string? ExtractReasonFromAuditDescription(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(description);
+            if (doc.RootElement.TryGetProperty("newValues", out var newVals) &&
+                newVals.ValueKind == JsonValueKind.Object &&
+                newVals.TryGetProperty("reason", out var reasonEl))
+            {
+                var val = reasonEl.GetString();
+                if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore non-JSON audit logs
+        }
+        return null;
     }
 }

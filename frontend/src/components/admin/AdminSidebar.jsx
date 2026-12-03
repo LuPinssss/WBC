@@ -2,12 +2,15 @@
 import {
   LayoutDashboard,
   Users,
+  UserCog,
   FileText,
   Building2,
   BedDouble,
   ShieldAlert,
   UserRound,
   CalendarDays,
+  BarChart3,
+  UserCircle,
   LogOut,
 } from "lucide-react";
 
@@ -23,7 +26,17 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
-    title: "B. Prisoner Management",
+    title: "B. User Management",
+    items: [
+      {
+        key: "admin-users-list",
+        label: "User Management",
+        icon: UserCog,
+      },
+    ],
+  },
+  {
+    title: "C. Prisoner Management",
     items: [
       {
         key: "admin-prisoners-records",
@@ -38,7 +51,7 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
-    title: "C. Cell Management",
+    title: "D. Cell Management",
     items: [
       {
         key: "admin-cells-records",
@@ -53,7 +66,7 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
-    title: "D. Separation Management",
+    title: "E. Separation Management",
     items: [
       {
         key: "admin-separation-restrictions",
@@ -63,7 +76,7 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
-    title: "E. Visitor Management",
+    title: "F. Visitor Management",
     items: [
       {
         key: "admin-visitors-records",
@@ -73,12 +86,32 @@ export const ADMIN_NAV_SECTIONS = [
     ],
   },
   {
-    title: "F. Visitation Management",
+    title: "G. Visitation Management",
     items: [
       {
         key: "admin-visitation-appointments",
         label: "Visit Appointments",
         icon: CalendarDays,
+      },
+    ],
+  },
+  {
+    title: "H. Reports & Analytics",
+    items: [
+      {
+        key: "admin-reports-analytics",
+        label: "Reports and Analytics",
+        icon: BarChart3,
+      },
+    ],
+  },
+  {
+    title: "I. Account",
+    items: [
+      {
+        key: "admin-account-profile",
+        label: "My Profile",
+        icon: UserCircle,
       },
     ],
   },

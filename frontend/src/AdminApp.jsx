@@ -1,12 +1,20 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { adminApi } from "./services/adminApi";
+import { wbcApi } from "./services/wbcApi";
+import { getAuthSession } from "./api/client";
 
 import AdminLayout from "./layouts/AdminLayout";
 import { ADMIN_NAV_SECTIONS } from "./components/admin/AdminSidebar";
+import UserManagement from "./pages/superadmin/UserManagement";
+import VisitorManagement from "./pages/superadmin/VisitorManagement";
+import VisitationManagement from "./pages/superadmin/VisitationManagement";
+import ReportsAnalyticsDashboard from "./components/reports/ReportsAnalyticsDashboard";
+import EmployeeProfile from "./employee/pages/profile/EmployeeProfile";
 
 const ADMIN_ROUTE_BY_TAB = {
   overview: "admin-dashboard-overview",
+  users: "admin-users-list",
   prisoners: "admin-prisoners-records",
   sentences: "admin-prisoners-sentences",
   cells: "admin-cells-records",
@@ -14,6 +22,8 @@ const ADMIN_ROUTE_BY_TAB = {
   restrictions: "admin-separation-restrictions",
   visitors: "admin-visitors-records",
   appointments: "admin-visitation-appointments",
+  reports: "admin-reports-analytics",
+  profile: "admin-account-profile",
 };
 
 const ADMIN_TAB_BY_ROUTE = Object.fromEntries(
@@ -75,7 +85,12 @@ function formatDateTime(val) {
 }
 
 export default function AdminApp({ user, onLogout } = {}) {
+  const [sessionUser, setSessionUser] = useState(() => user || getAuthSession());
+  const effectiveUser = sessionUser;
   const [activeTab, setActiveTab] = useState("overview");
+  const [visitorSubView, setVisitorSubView] = useState("visitors-records");
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [pendingProfileUpdates, setPendingProfileUpdates] = useState([]);
 
   const activeRoute =
     ADMIN_ROUTE_BY_TAB[activeTab] || ADMIN_ROUTE_BY_TAB.overview;
@@ -83,6 +98,19 @@ export default function AdminApp({ user, onLogout } = {}) {
   const routeMeta = getAdminRouteMeta(activeRoute);
 
   const handleSelectRoute = (routeKey) => {
+    if (routeKey === "admin-visitors-approvals") {
+      setVisitorSubView("visitors-approvals");
+      setActiveTab("visitors");
+      return;
+    }
+    if (routeKey === "account-profile" || routeKey === "account-password") {
+      setActiveTab("profile");
+      return;
+    }
+    if (routeKey === "admin-visitors-records") {
+      setVisitorSubView("visitors-records");
+    }
+
     const nextTab = ADMIN_TAB_BY_ROUTE[routeKey];
 
     if (nextTab) {
@@ -112,6 +140,9 @@ export default function AdminApp({ user, onLogout } = {}) {
   // Modal and verification state
   const [modalType, setModalType] = useState(null);
   const [verifiedIdInfo, setVerifiedIdInfo] = useState(null);
+  const [overviewRejectId, setOverviewRejectId] = useState(null);
+  const [overviewRejectReason, setOverviewRejectReason] = useState("");
+  const [overviewRejectError, setOverviewRejectError] = useState("");
 
   // Form states
   const [prisonerForm, setPrisonerForm] = useState({
@@ -169,6 +200,7 @@ export default function AdminApp({ user, onLogout } = {}) {
         visitorRows,
         appointmentRows,
         sentenceRows,
+        profileUpdateRows,
       ] = await Promise.all([
         adminApi.getPrisoners(),
         adminApi.getCells(),
@@ -177,6 +209,7 @@ export default function AdminApp({ user, onLogout } = {}) {
         adminApi.getVisitors(),
         adminApi.getVisitAppointments(),
         adminApi.getSentences(),
+        wbcApi.visitors.getProfileUpdateRequests("Pending").catch(() => []),
       ]);
 
       setPrisoners(prisonerRows);
@@ -186,6 +219,7 @@ export default function AdminApp({ user, onLogout } = {}) {
       setVisitors(visitorRows);
       setAppointments(appointmentRows);
       setSentences(sentenceRows);
+      setPendingProfileUpdates(Array.isArray(profileUpdateRows) ? profileUpdateRows : []);
     } catch (err) {
       setApiError(err.message || "Failed to load data from WBC.api.");
     } finally {
@@ -578,6 +612,30 @@ export default function AdminApp({ user, onLogout } = {}) {
     }
   };
 
+  const adminNotifications = useMemo(() => {
+    const list = [];
+    (pendingProfileUpdates || []).forEach((req) => {
+      const fields = (req.changedFields || []).map((f) => f.label).join(", ");
+      list.push({
+        id: `profile-req-${req.requestId}`,
+        severity: "warn",
+        title: `Profile Update: ${req.visitorName} (Visitor #${req.visitorID})`,
+        description: `Pending approval${fields ? `: ${fields}` : ""}.`,
+        route: "admin-visitors-approvals",
+      });
+    });
+    if (metrics.pendingAppointments > 0) {
+      list.push({
+        id: "admin-pending-visits",
+        severity: "warn",
+        title: `${metrics.pendingAppointments} Pending Visit Appointment(s)`,
+        description: "Visitation requests awaiting review.",
+        route: "admin-visitation-appointments",
+      });
+    }
+    return list;
+  }, [pendingProfileUpdates, metrics.pendingAppointments]);
+
   return (
     <AdminLayout
       activeRoute={activeRoute}
@@ -589,13 +647,17 @@ export default function AdminApp({ user, onLogout } = {}) {
         setSearch(value);
         setPage(1);
       }}
-      notifications={[]}
+      notifications={adminNotifications}
       badges={{
+        "admin-visitors-records": pendingProfileUpdates.length,
         "admin-visitation-appointments": metrics.pendingAppointments,
       }}
-      user={user}
+      user={effectiveUser}
       onLogout={handleLogoutClick}
-      onRefresh={loadAdminData}
+      onRefresh={() => {
+        loadAdminData();
+        setRefreshSignal((s) => s + 1);
+      }}
     >
       <div className="wbc-adm-root">
         <style>{`
@@ -920,7 +982,36 @@ export default function AdminApp({ user, onLogout } = {}) {
             </div>
           )}
 
-          {loading ? (
+          {activeTab === "users" ? (
+            <UserManagement
+              subView="users-list"
+              currentUser={effectiveUser}
+              globalSearch={search}
+              refreshSignal={refreshSignal}
+              onDataChanged={loadAdminData}
+            />
+          ) : activeTab === "visitors" ? (
+            <VisitorManagement
+              subView={visitorSubView}
+              globalSearch={search}
+              refreshSignal={refreshSignal}
+              onDataChanged={loadAdminData}
+            />
+          ) : activeTab === "appointments" ? (
+            <VisitationManagement
+              subView="visitation-all"
+              globalSearch={search}
+              refreshSignal={refreshSignal}
+              onDataChanged={loadAdminData}
+            />
+          ) : activeTab === "reports" ? (
+            <ReportsAnalyticsDashboard roleTitle="Administrator" />
+          ) : activeTab === "profile" ? (
+            <EmployeeProfile
+              embedded
+              onProfileUpdated={(updatedSession) => setSessionUser(updatedSession)}
+            />
+          ) : loading ? (
             <div className="sa-card">
               <div className="sa-state-box">
                 <div className="sa-spinner" />
@@ -1090,16 +1181,11 @@ export default function AdminApp({ user, onLogout } = {}) {
                                     type="button"
                                     className="wbc-adm-btn wbc-adm-btn-danger"
                                     disabled={mutating}
-                                    onClick={() =>
-                                      runMutation(
-                                        () =>
-                                          adminApi.rejectAppointment(
-                                            id,
-                                            "Rejected by administrator"
-                                          ),
-                                        `Appointment #${id} rejected.`
-                                      )
-                                    }
+                                    onClick={() => {
+                                      setOverviewRejectId(id);
+                                      setOverviewRejectReason("");
+                                      setOverviewRejectError("");
+                                    }}
                                   >
                                     Reject
                                   </button>
@@ -2459,6 +2545,82 @@ export default function AdminApp({ user, onLogout } = {}) {
                   </div>
                 </form>
               )}
+            </div>
+          </div>
+        )}
+        {/* Overview Reject Appointment Modal */}
+        {overviewRejectId !== null && (
+          <div
+            className="wbc-adm-backdrop"
+            onClick={() => setOverviewRejectId(null)}
+          >
+            <div
+              className="wbc-adm-modal"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const reason = overviewRejectReason.trim();
+                  if (!reason) {
+                    setOverviewRejectError("A rejection reason is required.");
+                    return;
+                  }
+                  const targetId = overviewRejectId;
+                  setOverviewRejectId(null);
+                  await runMutation(
+                    () => adminApi.rejectAppointment(targetId, reason),
+                    `Appointment #${targetId} rejected.`
+                  );
+                }}
+              >
+                <h3>Reject Appointment #{overviewRejectId}</h3>
+                <label className="wbc-adm-field">
+                  Rejection Reason *
+                  <textarea
+                    rows={3}
+                    required
+                    style={{
+                      padding: "8px 10px",
+                      border: "1px solid #dce1f2",
+                      borderRadius: 8,
+                      fontSize: "0.84rem",
+                      fontFamily: "inherit",
+                    }}
+                    value={overviewRejectReason}
+                    onChange={(e) => {
+                      setOverviewRejectReason(e.target.value);
+                      if (overviewRejectError) setOverviewRejectError("");
+                    }}
+                    placeholder="Enter reason for rejecting this appointment..."
+                  />
+                </label>
+                {overviewRejectError && (
+                  <div className="wbc-adm-banner error" style={{ marginTop: 8 }}>
+                    {overviewRejectError}
+                  </div>
+                )}
+                <div
+                  className="wbc-adm-actions"
+                  style={{ marginTop: 14, justifyContent: "flex-end" }}
+                >
+                  <button
+                    type="button"
+                    className="wbc-adm-btn wbc-adm-btn-secondary"
+                    onClick={() => setOverviewRejectId(null)}
+                    disabled={mutating}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="wbc-adm-btn wbc-adm-btn-danger"
+                    disabled={mutating}
+                  >
+                    {mutating ? "Rejecting..." : "Confirm Rejection"}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

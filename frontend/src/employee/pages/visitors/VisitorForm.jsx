@@ -31,17 +31,31 @@ export default function VisitorForm() {
     e.preventDefault();
     setError("");
 
+    const fn = firstName.trim();
+    const ln = lastName.trim();
+    const cn = contactNumber.trim();
+    if (fn.length < 2 || ln.length < 2) {
+      setError("First name and last name must each contain at least 2 characters.");
+      return;
+    }
+    if (!/^[0-9+\-()\s]{7,20}$/.test(cn)) {
+      setError("Please enter a valid contact number (7 to 20 digits/characters).");
+      return;
+    }
+
     setSubmitting(true);
     const res = await updateVisitor(numId, {
-      firstName,
-      lastName,
-      contactNumber,
-      relationshipToPrisoner,
+      firstName: fn,
+      lastName: ln,
+      contactNumber: cn,
+      relationshipToPrisoner: relationshipToPrisoner.trim(),
     });
     setSubmitting(false);
 
     if (res.ok) {
-      navigate(`/employee/visitors/${numId}`);
+      navigate(`/employee/visitors/${numId}`, {
+        state: { notice: "Visitor information successfully updated." },
+      });
     } else {
       setError(res.error);
     }

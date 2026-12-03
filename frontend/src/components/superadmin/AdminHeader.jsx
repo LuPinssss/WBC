@@ -51,7 +51,11 @@ export default function AdminHeader({
           </button>
         )}
 
-        <NotificationPanel items={notifications} onNavigate={onNavigate} />
+        <NotificationPanel
+          notifications={notifications}
+          onSelectRoute={onNavigate}
+          user={user}
+        />
 
         <ProfileDropdown user={user} onNavigate={onNavigate} onLogout={onLogout} />
       </div>

@@ -342,7 +342,7 @@ function describePieSlice(cx, cy, r, startAngle, endAngle) {
 
 const PIE_COLORS = ["#1a237e", "#2b7a78", "#b26a00", "#555e82"];
 
-export default function ReportsAnalyticsDashboard() {
+export default function ReportsAnalyticsDashboard({ roleTitle = "Employee" } = {}) {
   const [windowMonths, setWindowMonths] = useState(6);
   const [snap, setSnap] = useState(() => normalizeBundle({}, 6));
   const [loading, setLoading] = useState(false);
@@ -648,7 +648,7 @@ export default function ReportsAnalyticsDashboard() {
     <div className="bi-shell">
       <header className="bi-header">
         <div>
-          <p className="bi-eyebrow">Employee Analytics &amp; Operational Reporting</p>
+          <p className="bi-eyebrow">{roleTitle} Analytics &amp; Operational Reporting</p>
           <h1 className="bi-title">Reports and Analytics</h1>
           <p className="bi-subtitle">
             Operational overview across custody, cell capacity, assignments, and visitations.

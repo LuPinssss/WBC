@@ -13,6 +13,34 @@ import "./visitor.css";
 
 const RELATIONSHIPS = ["Spouse", "Parent", "Child", "Sibling", "Friend", "Lawyer", "Other"];
 
+const COMMON_ID_TYPES = [
+  "National ID (PhilSys)",
+  "Driver's License",
+  "Passport",
+  "UMID / SSS ID",
+  "PhilHealth ID",
+  "Postal ID",
+  "Voter's ID",
+];
+
+function normalizeRelationship(val) {
+  const raw = String(val || "").trim();
+  if (!raw) return "";
+  const match = RELATIONSHIPS.find((r) => r.toLowerCase() === raw.toLowerCase());
+  return match || raw;
+}
+
+function formatReadableDate(val) {
+  if (!val) return "next week";
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return "next week";
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 const STORAGE_KEY_PREFIX = "wbc_visitor_appointments_";
 
 const emptyVisitor = () => ({
@@ -70,11 +98,26 @@ export default function VisitorApp({ currentUser, onLogout }) {
     validIDType: currentUser?.validIDType ?? currentUser?.ValidIDType ?? "",
     validIDNumber: "",
     verificationStatus: currentUser?.verificationStatus ?? currentUser?.VerificationStatus ?? "Pending",
+    isActive: currentUser?.isActive ?? currentUser?.IsActive ?? true,
+    rejectionReason: currentUser?.rejectionReason ?? currentUser?.RejectionReason ?? "",
   });
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSynced, setProfileSynced] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [profileUpdateStatus, setProfileUpdateStatus] = useState(null); // latest { status, rejectionReason, changedFields, submittedAt }
+  const [changeCooldown, setChangeCooldown] = useState({
+    active: false,
+    lastSubmittedAt: null,
+    nextAllowedAt: null,
+    daysRemaining: 0,
+  });
+  const [profileWarning, setProfileWarning] = useState("");
+  const [profileNotice, setProfileNotice] = useState("");
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [seenNotifKey, setSeenNotifKey] = useState("");
   const visitorIdRef = useRef(profile.visitorID);
+  const savedValidIDTypeRef = useRef(profile.validIDType || "");
+  const relationshipTouchedRef = useRef(false);
   useEffect(() => {
     visitorIdRef.current = profile.visitorID;
   }, [profile.visitorID]);
@@ -112,7 +155,9 @@ export default function VisitorApp({ currentUser, onLogout }) {
   const [prisoner, setPrisoner] = useState(null); // { id, name, maskedId }
   const [verifyingPrisoner, setVerifyingPrisoner] = useState(false);
   const [prisonerVerifyError, setPrisonerVerifyError] = useState("");
-  const [relationship, setRelationship] = useState("");
+  const [relationship, setRelationship] = useState(() =>
+    normalizeRelationship(currentUser?.relationshipToPrisoner ?? currentUser?.RelationshipToPrisoner ?? "")
+  );
 
   // Step 2: Calendar Date, Time & Visitor Count
   const todayIso = getPhilippineDateIso();
@@ -160,16 +205,35 @@ export default function VisitorApp({ currentUser, onLogout }) {
     setProfileLoading(true);
     setProfileError("");
     try {
-      const { data } = await apiRequest("/Visitors/me");
+      const [{ data }, updateStatusRes] = await Promise.all([
+        apiRequest("/Visitors/me"),
+        apiRequest("/Visitors/me/profile-update-status").catch(() => ({ data: null })),
+      ]);
+      if (updateStatusRes?.data?.latest !== undefined) {
+        setProfileUpdateStatus(updateStatusRes.data.latest);
+      }
+      if (updateStatusRes?.data?.cooldown) {
+        setChangeCooldown(updateStatusRes.data.cooldown);
+      }
       if (data && typeof data === "object") {
         const nextVisitorId = data.visitorID ?? data.VisitorID ?? null;
         const nextUserId = data.userID ?? data.UserID ?? userId;
         const nextFirst = data.firstName ?? data.FirstName ?? "";
         const nextLast = data.lastName ?? data.LastName ?? "";
+        const nextEmail = data.email ?? data.Email ?? "";
         const nextContact = data.contactNumber ?? data.ContactNumber ?? "";
-        const nextRel = data.relationshipToPrisoner ?? data.RelationshipToPrisoner ?? "";
+        const nextRel = normalizeRelationship(
+          data.relationshipToPrisoner ?? data.RelationshipToPrisoner ?? ""
+        );
         const nextIdType = data.validIDType ?? data.ValidIDType ?? "";
         const nextVerStatus = data.verificationStatus ?? data.VerificationStatus ?? "Pending";
+        const nextIsActive = data.isActive ?? data.IsActive ?? true;
+        const nextRejectionReason = data.rejectionReason ?? data.RejectionReason ?? "";
+
+        savedValidIDTypeRef.current = (nextIdType || "").trim();
+        if (nextRel && !relationshipTouchedRef.current) {
+          setRelationship(nextRel);
+        }
 
         setProfile((prev) => ({
           ...prev,
@@ -177,10 +241,13 @@ export default function VisitorApp({ currentUser, onLogout }) {
           userID: nextUserId ?? prev.userID,
           firstName: nextFirst || prev.firstName,
           lastName: nextLast || prev.lastName,
+          email: nextEmail || prev.email,
           contactNumber: nextContact || prev.contactNumber,
-          relationshipToPrisoner: nextRel ?? prev.relationshipToPrisoner,
+          relationshipToPrisoner: nextRel || prev.relationshipToPrisoner,
           validIDType: nextIdType ?? prev.validIDType,
           verificationStatus: nextVerStatus,
+          isActive: nextIsActive,
+          rejectionReason: nextRejectionReason,
         }));
 
         const session = getAuthSession();
@@ -246,6 +313,9 @@ export default function VisitorApp({ currentUser, onLogout }) {
           visitors: parseVisitorCountFromPurpose(purpose) || 1,
           purpose,
           status: a.status ?? a.Status ?? "Pending",
+          checkInTime: a.checkInTime ?? a.CheckInTime ?? null,
+          checkOutTime: a.checkOutTime ?? a.CheckOutTime ?? null,
+          rejectionReason: a.rejectionReason ?? a.RejectionReason ?? "",
           createdAt: a.createdAt ?? a.CreatedAt ?? "",
         };
       });
@@ -389,6 +459,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
   const isVerified =
     String(profile.verificationStatus || "").trim().toLowerCase() === "verified";
+  const canBook = isVerified && profile.isActive !== false;
   const pendingCount = submittedRequests.filter((r) => r.status === "Pending").length;
   const approvedVisit = submittedRequests.find((r) => r.status === "Approved") || null;
 
@@ -612,12 +683,94 @@ export default function VisitorApp({ currentUser, onLogout }) {
     }
   };
 
+  const nextEligibleIso =
+    changeCooldown?.nextAllowedAt ||
+    (profileUpdateStatus?.submittedAt
+      ? new Date(new Date(profileUpdateStatus.submittedAt).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString()
+      : null);
+  const nextEligibleLabel = formatReadableDate(nextEligibleIso);
+  const hasPendingProfileUpdate =
+    String(profileUpdateStatus?.status || "").toLowerCase() === "pending";
+  const isWeeklyChangeLocked = Boolean(changeCooldown?.active);
+
+  const visitorNotifications = [];
+  if (isWeeklyChangeLocked) {
+    visitorNotifications.push({
+      id: `cooldown-${changeCooldown.lastSubmittedAt || "active"}`,
+      type: "warning",
+      title: "1-Time Weekly Change Limit Active",
+      message: `You already submitted account/ID changes on ${formatReadableDate(
+        changeCooldown.lastSubmittedAt
+      )}. You can make changes again next week (starting ${nextEligibleLabel}).`,
+      view: "profile",
+    });
+  }
+  if (profileUpdateStatus) {
+    const pStat = String(profileUpdateStatus.status || "").toLowerCase();
+    if (pStat === "pending") {
+      visitorNotifications.push({
+        id: `prof-pending-${profileUpdateStatus.requestId || profileUpdateStatus.submittedAt}`,
+        type: "info",
+        title: "Profile / ID Update Pending Review",
+        message:
+          "Your submitted changes are awaiting staff review. You can submit changes again next week.",
+        view: "profile",
+      });
+    } else if (pStat === "rejected") {
+      visitorNotifications.push({
+        id: `prof-rejected-${profileUpdateStatus.requestId || profileUpdateStatus.submittedAt}`,
+        type: "error",
+        title: "Profile Update Rejected",
+        message: `${
+          profileUpdateStatus.rejectionReason
+            ? `Reason: ${profileUpdateStatus.rejectionReason}. `
+            : ""
+        }Your previously approved details remain unchanged.`,
+        view: "profile",
+      });
+    } else if (pStat === "approved") {
+      visitorNotifications.push({
+        id: `prof-approved-${profileUpdateStatus.requestId || profileUpdateStatus.submittedAt}`,
+        type: "success",
+        title: "Profile Update Approved",
+        message: "Staff approved and applied your recent profile/ID changes.",
+        view: "profile",
+      });
+    }
+  }
+  if (!isVerified) {
+    visitorNotifications.push({
+      id: `ver-${String(profile.verificationStatus).toLowerCase()}`,
+      type: String(profile.verificationStatus).toLowerCase() === "rejected" ? "error" : "warning",
+      title: `Account Verification: ${profile.verificationStatus}`,
+      message:
+        String(profile.verificationStatus).toLowerCase() === "rejected"
+          ? `Verification rejected${profile.rejectionReason ? `: ${profile.rejectionReason}` : "."}`
+          : "Your account ID is currently Pending staff verification before booking visits.",
+      view: "profile",
+    });
+  }
+  const latestNotifSignature = visitorNotifications.map((n) => n.id).join("|");
+  const hasUnreadVisitorNotifs =
+    visitorNotifications.length > 0 && latestNotifSignature !== seenNotifKey;
+
   const handleSaveProfile = async (e) => {
     e.preventDefault();
     setProfileError("");
+    setProfileWarning("");
+    setProfileNotice("");
 
-    if (!profile.firstName.trim() || !profile.lastName.trim() || !profile.contactNumber.trim()) {
-      const msg = "First name, last name, and contact number are required.";
+    if (hasPendingProfileUpdate || isWeeklyChangeLocked) {
+      const warnMsg = hasPendingProfileUpdate
+        ? `Warning: You already submitted changes and have a pending request awaiting review. Changes can only be made once per week — you can change again next week (${nextEligibleLabel}).`
+        : `Warning: You already submitted changes this week. Visitors can only make changes once per week — you can change again next week (starting ${nextEligibleLabel}).`;
+      setProfileWarning(warnMsg);
+      showToast(warnMsg);
+      return;
+    }
+
+    if (!profile.firstName.trim() || !profile.lastName.trim() || !profile.contactNumber.trim() || !profile.email.trim()) {
+      const msg = "First name, last name, email, and contact number are required.";
       setProfileError(msg);
       showToast(msg);
       return;
@@ -625,8 +778,18 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
     const newIdNumber = profile.validIDNumber.trim();
     const idType = profile.validIDType.trim();
+    const savedIdType = (savedValidIDTypeRef.current || "").trim();
+    const idTypeChanged = Boolean(idType && idType !== savedIdType);
+
     if (newIdNumber && !idType) {
       const msg = "Please enter an ID Type along with your New ID Number.";
+      setProfileError(msg);
+      showToast(msg);
+      return;
+    }
+
+    if (idTypeChanged && !newIdNumber) {
+      const msg = "Please enter your New ID Number when changing your ID Type.";
       setProfileError(msg);
       showToast(msg);
       return;
@@ -641,27 +804,91 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
     setProfileSaving(true);
     try {
-      const payload = {
-        FirstName: profile.firstName.trim(),
-        LastName: profile.lastName.trim(),
-        ContactNumber: profile.contactNumber.trim(),
-        RelationshipToPrisoner: profile.relationshipToPrisoner
-          ? profile.relationshipToPrisoner.trim()
-          : null,
-        // Only send ValidIDType & ValidIDNumber together when replacing ID (backend resets status to Pending when changed).
-        ValidIDType: newIdNumber ? idType : null,
-        ValidIDNumber: newIdNumber || null,
-      };
-      await apiRequest(`/Visitors/${profile.visitorID}`, {
-        method: "PUT",
-        body: JSON.stringify(payload),
-      });
-      setProfile((prev) => ({ ...prev, validIDNumber: "" }));
-      await loadVisitorProfile();
-      showToast("Visitor profile updated.");
+      if (isVerified) {
+        const res = await apiRequest("/Visitors/me/profile-update-request", {
+          method: "POST",
+          body: JSON.stringify({
+            FirstName: profile.firstName.trim(),
+            LastName: profile.lastName.trim(),
+            Email: profile.email.trim(),
+            ContactNumber: profile.contactNumber.trim(),
+            RelationshipToPrisoner: profile.relationshipToPrisoner
+              ? profile.relationshipToPrisoner.trim()
+              : null,
+            ValidIDType: newIdNumber ? idType : null,
+            ValidIDNumber: newIdNumber || null,
+          }),
+        });
+
+        setProfile((prev) => ({
+          ...prev,
+          validIDNumber: "",
+          verificationStatus: res?.data?.verificationStatus || prev.verificationStatus,
+        }));
+        if (res?.data?.cooldown) {
+          setChangeCooldown(res.data.cooldown);
+        }
+        await loadVisitorProfile();
+        const nextAvailStr = formatReadableDate(
+          res?.data?.cooldown?.nextAllowedAt ||
+            new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        );
+        const msg =
+          res?.data?.message ||
+          `Changes submitted for review. Note: Visitors can only edit once per week — you can change again next week (${nextAvailStr}).`;
+        setProfileNotice(msg);
+        showToast(msg);
+      } else {
+        const idUpdated = Boolean(newIdNumber && idType);
+        const payload = {
+          FirstName: profile.firstName.trim(),
+          LastName: profile.lastName.trim(),
+          ContactNumber: profile.contactNumber.trim(),
+          RelationshipToPrisoner: profile.relationshipToPrisoner
+            ? profile.relationshipToPrisoner.trim()
+            : null,
+          // Only send ValidIDType & ValidIDNumber together when replacing ID (backend sets status to Pending).
+          ValidIDType: idUpdated ? idType : null,
+          ValidIDNumber: newIdNumber || null,
+        };
+        const res = await apiRequest(`/Visitors/${profile.visitorID}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        setProfile((prev) => ({
+          ...prev,
+          validIDNumber: "",
+          verificationStatus: idUpdated ? "Pending" : prev.verificationStatus,
+        }));
+        if (res?.data?.cooldown) {
+          setChangeCooldown(res.data.cooldown);
+        }
+        await loadVisitorProfile();
+        const nextAvailStr = formatReadableDate(
+          res?.data?.cooldown?.nextAllowedAt ||
+            new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+        );
+        const msg = idUpdated
+          ? `Profile and ID updated. Your verification status is now Pending staff review, and you can change again next week (${nextAvailStr}).`
+          : `Visitor profile updated. You can make changes again next week (${nextAvailStr}).`;
+        setProfileNotice(msg);
+        showToast(msg);
+      }
     } catch (err) {
       const msg = err?.message || "Could not update visitor profile.";
-      setProfileError(msg);
+      if (err?.status === 429 || err?.status === 409) {
+        if (err?.data?.nextAllowedAt) {
+          setChangeCooldown({
+            active: true,
+            lastSubmittedAt: err.data.lastSubmittedAt || null,
+            nextAllowedAt: err.data.nextAllowedAt,
+            daysRemaining: 7,
+          });
+        }
+        setProfileWarning(msg);
+      } else {
+        setProfileError(msg);
+      }
       showToast(msg);
     } finally {
       setProfileSaving(false);
@@ -674,7 +901,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
     setSearchDob("");
     setPrisoner(null);
     setPrisonerVerifyError("");
-    setRelationship("");
+    relationshipTouchedRef.current = false;
+    setRelationship(normalizeRelationship(profile.relationshipToPrisoner));
     setSelectedDateKey("");
     setSelectedSlotId("");
     setVisitorCount(1);
@@ -750,7 +978,142 @@ export default function VisitorApp({ currentUser, onLogout }) {
             </button>
           </nav>
 
-          <div className="vp-user-pill">
+          <div className="vp-user-pill" style={{ position: "relative" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNotifPanel((s) => !s);
+                setSeenNotifKey(latestNotifSignature);
+              }}
+              aria-label="Visitor notifications"
+              title="Notifications"
+              style={{
+                position: "relative",
+                background: "rgba(255, 255, 255, 0.14)",
+                border: "1px solid rgba(255, 255, 255, 0.25)",
+                color: "#FFFFFF",
+                borderRadius: "8px",
+                width: "34px",
+                height: "34px",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <svg width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0"
+                />
+              </svg>
+              {visitorNotifications.length > 0 && (
+                <span
+                  style={{
+                    position: "absolute",
+                    top: "-5px",
+                    right: "-5px",
+                    minWidth: "17px",
+                    height: "17px",
+                    padding: "0 4px",
+                    borderRadius: "999px",
+                    background: hasUnreadVisitorNotifs ? "#F07C19" : "#6670B8",
+                    color: "#FFFFFF",
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    border: "1.5px solid #1A237E",
+                  }}
+                >
+                  {visitorNotifications.length}
+                </span>
+              )}
+            </button>
+
+            {showNotifPanel && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: "44px",
+                  right: 0,
+                  width: "320px",
+                  maxWidth: "calc(100vw - 24px)",
+                  background: "#FFFFFF",
+                  color: "#2E2E2E",
+                  borderRadius: "12px",
+                  border: "1px solid #E2E6F3",
+                  boxShadow: "0 14px 30px rgba(26, 35, 126, 0.18)",
+                  zIndex: 50,
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    padding: "0.75rem 0.9rem",
+                    borderBottom: "1px solid #E2E6F3",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    background: "#F5F6FA",
+                  }}
+                >
+                  <strong style={{ fontSize: "0.82rem", color: "#1A237E" }}>
+                    Account Notifications ({visitorNotifications.length})
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => setShowNotifPanel(false)}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      fontSize: "0.75rem",
+                      color: "#5C6BC0",
+                      cursor: "pointer",
+                      fontWeight: 600,
+                    }}
+                  >
+                    Close
+                  </button>
+                </div>
+                <div style={{ maxHeight: "300px", overflowY: "auto" }}>
+                  {visitorNotifications.length === 0 ? (
+                    <div style={{ padding: "1rem", fontSize: "0.78rem", color: "#757575", textAlign: "center" }}>
+                      No active account notifications.
+                    </div>
+                  ) : (
+                    visitorNotifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          setShowNotifPanel(false);
+                          if (n.view) setCurrentView(n.view);
+                        }}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "0.75rem 0.9rem",
+                          background: "#FFFFFF",
+                          border: "none",
+                          borderBottom: "1px solid #F0F2F8",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "#1A237E", marginBottom: "2px" }}>
+                          {n.title}
+                        </div>
+                        <div style={{ fontSize: "0.73rem", color: "#555", lineHeight: 1.4 }}>{n.message}</div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="vp-avatar">{initials}</div>
             {primaryVisitor.name && (
               <span style={{ fontSize: "0.875rem", fontWeight: 500 }}>{primaryVisitor.name}</span>
@@ -777,7 +1140,7 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </strong>
                   <span>
                     {String(profile.verificationStatus).toLowerCase() === "rejected"
-                      ? "Your visitor verification was not approved. Please review your Profile & Status and contact facility staff/admin to get verified before booking a visit."
+                      ? `Your visitor verification was not approved.${profile.rejectionReason ? ` Reason: ${profile.rejectionReason}` : ""} Please review your Profile & Status and contact facility staff/admin to get verified before booking a visit.`
                       : "Your account is awaiting identity verification by facility staff/admin. You need to get verified first before you can book a visit."}
                   </span>
                 </div>
@@ -1296,6 +1659,77 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </div>
                 )}
 
+                {profileWarning && (
+                  <div className="vp-alert-gate" role="alert" style={{ flexDirection: "column", alignItems: "flex-start", gap: "0.25rem" }}>
+                    <strong style={{ fontSize: "0.84rem", color: "#8D5B00" }}>
+                      Weekly Change Limit Notice
+                    </strong>
+                    <span style={{ fontSize: "0.78rem", color: "#5D4037" }}>{profileWarning}</span>
+                  </div>
+                )}
+
+                {profileNotice && (
+                  <div
+                    className="vp-banner-tint"
+                    role="status"
+                    style={{ marginBottom: "1rem", flexDirection: "column", alignItems: "flex-start", gap: "0.25rem" }}
+                  >
+                    <strong style={{ fontSize: "0.84rem", color: "#1A237E" }}>Change Submitted</strong>
+                    <span style={{ fontSize: "0.78rem", color: "#2E2E2E" }}>{profileNotice}</span>
+                  </div>
+                )}
+
+                {(isWeeklyChangeLocked || hasPendingProfileUpdate) && !profileWarning && (
+                  <div
+                    className="vp-alert-gate"
+                    role="status"
+                    style={{ flexDirection: "column", alignItems: "flex-start", gap: "0.25rem" }}
+                  >
+                    <strong style={{ fontSize: "0.82rem", color: "#8D5B00" }}>
+                      1-Time Per Week Edit Limit
+                    </strong>
+                    <span style={{ fontSize: "0.76rem", color: "#5D4037" }}>
+                      You submitted an account/ID update on{" "}
+                      {formatReadableDate(changeCooldown.lastSubmittedAt || profileUpdateStatus?.submittedAt)}.
+                      Visitors can only make changes once per week — you can change again next week (starting{" "}
+                      <strong>{nextEligibleLabel}</strong>).
+                    </span>
+                  </div>
+                )}
+
+                {profileUpdateStatus && (
+                  <div
+                    className={
+                      String(profileUpdateStatus.status).toLowerCase() === "rejected"
+                        ? "vp-alert-error"
+                        : "vp-banner-tint"
+                    }
+                    style={{ marginBottom: "1rem", flexDirection: "column", alignItems: "flex-start", gap: "0.35rem" }}
+                  >
+                    <div style={{ fontSize: "0.85rem", fontWeight: 700 }}>
+                      Profile Update Request: {profileUpdateStatus.status}
+                    </div>
+                    <div style={{ fontSize: "0.75rem" }}>
+                      {String(profileUpdateStatus.status).toLowerCase() === "pending"
+                        ? "Your proposed profile changes are awaiting staff review. Your existing approved profile remains active and unchanged."
+                        : String(profileUpdateStatus.status).toLowerCase() === "rejected"
+                        ? `Your recent profile update was rejected${profileUpdateStatus.rejectionReason ? `: ${profileUpdateStatus.rejectionReason}` : "."} Existing approved details remain unchanged.`
+                        : "Your recent profile update was approved and applied."}
+                    </div>
+                    {Array.isArray(profileUpdateStatus.changedFields) &&
+                      profileUpdateStatus.changedFields.length > 0 &&
+                      String(profileUpdateStatus.status).toLowerCase() === "pending" && (
+                        <div style={{ fontSize: "0.75rem", marginTop: "0.25rem" }}>
+                          {profileUpdateStatus.changedFields.map((f) => (
+                            <div key={f.field}>
+                              <strong>{f.label}:</strong> {f.oldValue} &rarr; <strong>{f.newValue}</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
+
                 <form onSubmit={handleSaveProfile}>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
                     <div>
@@ -1320,6 +1754,24 @@ export default function VisitorApp({ currentUser, onLogout }) {
                         onChange={(e) => setProfile((p) => ({ ...p, lastName: e.target.value }))}
                       />
                     </div>
+                  </div>
+
+                  <div style={{ marginBottom: "1rem" }}>
+                    <label className="vp-label">
+                      Email address <span className="vp-req">*</span>
+                    </label>
+                    <input
+                      type="email"
+                      className="vp-input"
+                      value={profile.email}
+                      disabled={!isVerified}
+                      onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))}
+                    />
+                    {!isVerified && (
+                      <div style={{ fontSize: "0.72rem", color: "#757575", marginTop: "0.25rem" }}>
+                        Email changes require staff approval once your account is verified.
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "1rem", marginBottom: "1rem" }}>
@@ -1356,21 +1808,29 @@ export default function VisitorApp({ currentUser, onLogout }) {
 
                   <div className="vp-box-muted" style={{ marginBottom: "1.25rem" }}>
                     <div style={{ fontSize: "0.75rem", fontWeight: 700, color: "#1A237E", marginBottom: "0.5rem" }}>
-                      Government ID Verification (Optional update)
+                      Government ID Verification (Editable together with profile)
                     </div>
                     <p style={{ fontSize: "0.75rem", color: "#757575", margin: "0 0 0.75rem" }}>
-                      Updating both ID type and ID number sets verification status back to <strong>Pending</strong> for staff review.
+                      You can update your profile and government ID at the same time. Changing your ID type and ID number
+                      sets verification status back to <strong>Pending</strong> for staff review. Account changes are
+                      limited to <strong>1 time per week</strong>.
                     </p>
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.75rem" }}>
                       <div>
                         <label className="vp-label">ID Type</label>
                         <input
                           type="text"
+                          list="vp-id-types"
                           className="vp-input"
                           value={profile.validIDType}
                           onChange={(e) => setProfile((p) => ({ ...p, validIDType: e.target.value }))}
                           placeholder="e.g., National ID, Driver's License"
                         />
+                        <datalist id="vp-id-types">
+                          {COMMON_ID_TYPES.map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                        </datalist>
                       </div>
                       <div>
                         <label className="vp-label">New ID Number</label>
@@ -1379,15 +1839,23 @@ export default function VisitorApp({ currentUser, onLogout }) {
                           className="vp-input"
                           value={profile.validIDNumber}
                           onChange={(e) => setProfile((p) => ({ ...p, validIDNumber: e.target.value }))}
-                          placeholder="Enter new ID number to re-verify"
+                          placeholder="Enter new ID number (leave blank to keep current)"
                         />
                       </div>
                     </div>
                   </div>
 
                   <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                    <button type="submit" className="vp-btn-primary" disabled={profileSaving}>
-                      {profileSaving ? "Saving..." : "Save profile"}
+                    <button
+                      type="submit"
+                      className="vp-btn-primary"
+                      disabled={profileSaving}
+                    >
+                      {profileSaving
+                        ? "Submitting..."
+                        : isVerified
+                        ? "Submit changes for approval"
+                        : "Save profile"}
                     </button>
                   </div>
                 </form>
@@ -1428,15 +1896,19 @@ export default function VisitorApp({ currentUser, onLogout }) {
             <h1 className="vp-page-title">Book a visit</h1>
             <p className="vp-page-subtitle">{stepSubtitles[currentStep]}</p>
 
-            {!isVerified && (
+            {!canBook ? (
               <div className="vp-alert-gate" role="alert">
                 <div>
                   <strong style={{ display: "block", marginBottom: "0.2rem" }}>
-                    Verification required before booking ({profile.verificationStatus})
+                    {profile.isActive === false
+                      ? "Account inactive — booking disabled"
+                      : `Verification required before booking (${profile.verificationStatus})`}
                   </strong>
                   <span>
-                    {String(profile.verificationStatus).toLowerCase() === "rejected"
-                      ? "Your visitor verification status is Rejected. Please update your ID/profile and ask staff/admin to verify your account before booking."
+                    {profile.isActive === false
+                      ? "Your visitor account is currently inactive. Please contact facility administration."
+                      : String(profile.verificationStatus).toLowerCase() === "rejected"
+                      ? `Your visitor verification status is Rejected.${profile.rejectionReason ? ` Reason: ${profile.rejectionReason}` : ""} Please update your ID/profile and ask staff/admin to verify your account before booking.`
                       : "Your visitor profile is still Pending verification. You need to get verified by facility staff/admin first before submitting a visit booking."}
                   </span>
                 </div>
@@ -1460,8 +1932,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
                   </button>
                 </div>
               </div>
-            )}
-
+            ) : (
+            <>
             <div className="vp-card vp-stepper">
               {[
                 { num: 1, label: "Prisoner" },
@@ -1642,15 +2114,26 @@ export default function VisitorApp({ currentUser, onLogout }) {
                         Your relationship to the prisoner <span className="vp-req">*</span>
                       </label>
                       <p style={{ fontSize: "0.75rem", color: "#757575", margin: "0 0 0.75rem" }}>
-                        Confirm how you are related to this individual.
+                        {profile.relationshipToPrisoner
+                          ? `Pre-filled from your profile (${normalizeRelationship(
+                              profile.relationshipToPrisoner
+                            )}). You may keep it or choose another relationship.`
+                          : "Confirm how you are related to this individual."}
                       </p>
                       <div className="vp-pills-grid">
-                        {RELATIONSHIPS.map((rel) => (
+                        {(normalizeRelationship(profile.relationshipToPrisoner) &&
+                        !RELATIONSHIPS.includes(normalizeRelationship(profile.relationshipToPrisoner))
+                          ? [normalizeRelationship(profile.relationshipToPrisoner), ...RELATIONSHIPS]
+                          : RELATIONSHIPS
+                        ).map((rel) => (
                           <button
                             key={rel}
                             type="button"
                             className={`vp-pill ${relationship === rel ? "selected" : ""}`}
-                            onClick={() => setRelationship(rel)}
+                            onClick={() => {
+                              relationshipTouchedRef.current = true;
+                              setRelationship(rel);
+                            }}
                           >
                             <span>{rel}</span>
                             {relationship === rel && (
@@ -2182,6 +2665,8 @@ export default function VisitorApp({ currentUser, onLogout }) {
                 </div>
               </aside>
             </div>
+            </>
+            )}
           </>
         )}
 
@@ -2315,6 +2800,18 @@ export default function VisitorApp({ currentUser, onLogout }) {
                       <div style={{ fontSize: "0.75rem", color: "#757575" }}>
                         {req.date} &bull; {req.time} &bull; {req.visitors} visitor(s)
                       </div>
+                      {(req.checkInTime || req.checkOutTime) && (
+                        <div style={{ fontSize: "0.75rem", color: "#3949AB", marginTop: "0.2rem" }}>
+                          {req.checkInTime && `Checked in: ${new Date(req.checkInTime).toLocaleString()}`}
+                          {req.checkInTime && req.checkOutTime && " · "}
+                          {req.checkOutTime && `Checked out: ${new Date(req.checkOutTime).toLocaleString()}`}
+                        </div>
+                      )}
+                      {String(req.status).toLowerCase() === "rejected" && req.rejectionReason && (
+                        <div style={{ fontSize: "0.75rem", color: "#9e1b14", marginTop: "0.25rem" }}>
+                          <strong>Rejection reason:</strong> {req.rejectionReason}
+                        </div>
+                      )}
                     </div>
 
                     {canCancel ? (

@@ -117,7 +117,8 @@ public class AuthController : ControllerBase
                 FirstName = dto.FirstName.Trim(),
                 LastName = dto.LastName.Trim(),
                 Email = email,
-                IsActive = true,
+                // Visitor accounts stay inactive until a Super Admin verifies them.
+                IsActive = false,
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -150,16 +151,15 @@ public class AuthController : ControllerBase
 
             await transaction.CommitAsync();
 
-            var token = GenerateJwtToken(newUser, visitorRole.RoleName);
-
-            return Ok(new AuthResponseDto
+            // The account is inactive, so no token is issued. The visitor can
+            // sign in once a Super Admin verifies the account.
+            return Ok(new
             {
-                Token = token,
-                UserID = newUser.UserID,
-                FirstName = newUser.FirstName,
-                LastName = newUser.LastName,
-                Email = newUser.Email,
-                Role = visitorRole.RoleName
+                message = "Registration successful. Your account is pending verification by a Super Admin. You can sign in once it has been approved.",
+                requiresApproval = true,
+                userID = newUser.UserID,
+                email = newUser.Email,
+                role = visitorRole.RoleName
             });
         }
         catch (DbUpdateException ex)
@@ -230,9 +230,57 @@ public class AuthController : ControllerBase
 
             var existingUser = lockedUsers.SingleOrDefault();
 
-            if (existingUser == null || existingUser.IsActive != true)
+            if (existingUser == null)
             {
                 await transaction.RollbackAsync();
+
+                return Unauthorized(new
+                {
+                    message = "Invalid email or password, or account temporarily locked."
+                });
+            }
+
+            if (existingUser.IsActive != true)
+            {
+                await transaction.RollbackAsync();
+
+                // Only reveal the reason after the correct password is supplied,
+                // so inactive accounts cannot be enumerated.
+                var inactivePasswordCheck =
+                    _passwordHasher.VerifyHashedPassword(
+                        existingUser,
+                        existingUser.PasswordHash,
+                        dto.Password
+                    );
+
+                if (inactivePasswordCheck != PasswordVerificationResult.Failed)
+                {
+                    var verificationStatus = await _context.visitors
+                        .AsNoTracking()
+                        .Where(v => v.UserID == existingUser.UserID)
+                        .Select(v => v.VerificationStatus)
+                        .FirstOrDefaultAsync();
+
+                    if (string.Equals(verificationStatus, "Pending",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return StatusCode(403, new
+                        {
+                            code = "ACCOUNT_PENDING_APPROVAL",
+                            message = "Your account is pending verification by a Super Admin. You can sign in once it has been approved."
+                        });
+                    }
+
+                    if (string.Equals(verificationStatus, "Rejected",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        return StatusCode(403, new
+                        {
+                            code = "ACCOUNT_REJECTED",
+                            message = "Your account verification was not approved. Please contact facility staff."
+                        });
+                    }
+                }
 
                 return Unauthorized(new
                 {

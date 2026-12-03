@@ -291,7 +291,7 @@ export default function SystemMonitoring({ subView = "system-config", currentUse
               {etlStatus.loading
                 ? "Checking..."
                 : etlStatus.connected
-                ? `Connected (${etlStatus.source || "wbc_warehouse"}) · checked ${etlStatus.checkedAt}`
+                ? `Connected (${etlStatus.source || "data warehouse"}) · checked ${etlStatus.checkedAt}`
                 : "Not connected"}
             </strong>
           </div>

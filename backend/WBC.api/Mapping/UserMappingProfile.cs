@@ -13,6 +13,11 @@ public class UserMappingProfile : Profile
             .ForMember(
                 dest => dest.RoleName,
                 opt => opt.MapFrom(src => src.Role.RoleName)
+            )
+            .ForMember(
+                dest => dest.VerificationStatus,
+                opt => opt.MapFrom(src =>
+                    src.visitor != null ? src.visitor.VerificationStatus : null)
             );
 
         // Create DTO to entity

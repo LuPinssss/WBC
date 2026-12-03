@@ -78,10 +78,14 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       const lockoutEnd = u.lockoutEnd ? new Date(u.lockoutEnd) : null;
       const isLocked = lockoutEnd && lockoutEnd.getTime() > Date.now();
       const failedAttempts = Number(u.failedLoginAttempts ?? u.accessFailedCount ?? 0);
+      const verificationStatus = u.verificationStatus ?? u.VerificationStatus ?? null;
+      // A visitor who registered but has not been approved yet.
+      const isPending = !isActive && String(verificationStatus || "").toLowerCase() === "pending";
 
       return {
         ...u,
         _id: id,
+        _isPending: isPending,
         _fullName: fullName,
         _roleName: roleName,
         _isActive: isActive,
@@ -99,7 +103,8 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       }
       if (roleFilter !== "All" && u._roleName !== roleFilter) return false;
       if (statusFilter === "Active" && !u._isActive) return false;
-      if (statusFilter === "Inactive" && u._isActive) return false;
+      if (statusFilter === "Inactive" && (u._isActive || u._isPending)) return false;
+      if (statusFilter === "Pending Approval" && !u._isPending) return false;
       if (statusFilter === "Locked" && !u._isLocked) return false;
       if (effectiveSearch) {
         const hay = `${u._id} ${u._fullName} ${u.email || ""} ${u._roleName}`.toLowerCase();
@@ -173,9 +178,17 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
       return;
     }
 
+    const [firstName, ...lastNameParts] = form.fullName.trim().split(/\s+/);
+    const lastName = lastNameParts.join(" ");
+    if (!lastName) {
+      setFormError("Please enter both a first and last name.");
+      return;
+    }
+
     const matchedRole = roles.find((r) => r.roleName === form.roleName);
     const payload = {
-      fullName: form.fullName.trim(),
+      firstName,
+      lastName,
       email: form.email.trim(),
       roleID: matchedRole ? matchedRole.roleID ?? matchedRole.id : undefined,
       roleName: form.roleName,
@@ -295,8 +308,12 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
             <strong>{normalizedUsers.filter((u) => u._isActive).length}</strong>
           </div>
           <div>
+            <span>Pending Approval</span>
+            <strong>{normalizedUsers.filter((u) => u._isPending).length}</strong>
+          </div>
+          <div>
             <span>Deactivated</span>
-            <strong>{normalizedUsers.filter((u) => !u._isActive).length}</strong>
+            <strong>{normalizedUsers.filter((u) => !u._isActive && !u._isPending).length}</strong>
           </div>
           <div>
             <span>Currently Locked Out</span>
@@ -322,7 +339,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
               label="Status"
               value={statusFilter}
               onChange={setStatusFilter}
-              options={["All", "Active", "Inactive", "Locked"]}
+              options={["All", "Active", "Inactive", "Pending Approval", "Locked"]}
             />
           </div>
         </div>
@@ -358,7 +375,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
               header: "Account Status",
               render: (u) => (
                 <div className="sa-inline-badges">
-                  <StatusBadge status={u._isActive ? "Active" : "Inactive"} />
+                  <StatusBadge status={u._isActive ? "Active" : u._isPending ? "Pending Approval" : "Inactive"} />
                   {u._isLocked && <StatusBadge status="Locked" />}
                 </div>
               ),
@@ -414,7 +431,13 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
                       type="button"
                       className={`sa-btn ${u._isActive ? "sa-btn-danger-outline" : "sa-btn-ghost"}`}
                       disabled={self}
-                      title={self ? "Cannot deactivate your own Super Admin account" : undefined}
+                      title={
+                        self
+                          ? "Cannot deactivate your own Super Admin account"
+                          : u._isPending
+                          ? "Approve this account"
+                          : undefined
+                      }
                       onClick={() =>
                         setConfirmAction({
                           type: u._isActive ? "deactivate" : "activate",
@@ -464,7 +487,7 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
             </div>
             <div>
               <span>Account Status</span>
-              <StatusBadge status={selectedUser._isActive ? "Active" : "Inactive"} />
+              <StatusBadge status={selectedUser._isActive ? "Active" : selectedUser._isPending ? "Pending Approval" : "Inactive"} />
             </div>
             <div>
               <span>Lockout State</span>
@@ -613,14 +636,24 @@ export default function UserManagement({ subView = "users-list", currentUser, gl
         title={
           confirmAction?.type === "deactivate"
             ? "Deactivate User Account?"
+            : confirmAction?.user?._isPending
+            ? "Approve User Account?"
             : "Activate User Account?"
         }
         message={
           confirmAction?.type === "deactivate"
             ? `Deactivating "${confirmAction?.user?._fullName}" will immediately invalidate active JWT sessions on their next API request.`
+            : confirmAction?.user?._isPending
+            ? `Approve "${confirmAction?.user?._fullName}"? This verifies the visitor and lets them sign in.`
             : `Restore system access for "${confirmAction?.user?._fullName}"?`
         }
-        confirmLabel={confirmAction?.type === "deactivate" ? "Deactivate Account" : "Activate Account"}
+        confirmLabel={
+          confirmAction?.type === "deactivate"
+            ? "Deactivate Account"
+            : confirmAction?.user?._isPending
+            ? "Approve Account"
+            : "Activate Account"
+        }
         variant={confirmAction?.type === "deactivate" ? "danger" : "primary"}
         busy={saving}
         onConfirm={handleConfirmStatusChange}

@@ -200,6 +200,16 @@ builder.Services.AddMemoryCache();
 
 var app = builder.Build();
 
+// The Warehouse BI / Analytics pages need their own read-only connection string.
+if (string.IsNullOrWhiteSpace(
+        app.Configuration.GetConnectionString("WbcWarehouse")))
+{
+    app.Logger.LogWarning(
+        "ConnectionStrings:WbcWarehouse is not configured. " +
+        "Warehouse BI, Analytics and ETL status will report the warehouse as unavailable. " +
+        "See the 'Data Warehouse Connection' section of the backend README.");
+}
+
 // Configure HTTP request pipeline
 if (app.Environment.IsDevelopment())
 {

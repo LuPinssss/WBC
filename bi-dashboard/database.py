@@ -11,7 +11,7 @@ database_url = URL.create(
     password=os.getenv("DB_PASSWORD"),
     host=os.getenv("DB_HOST", "127.0.0.1"),
     port=int(os.getenv("DB_PORT", "3306")),
-    database=os.getenv("DB_NAME", "wbc_warehouse"),
+    database=os.getenv("DB_NAME", "wbc_warehouse_restored"),
 )
 
 engine = create_engine(

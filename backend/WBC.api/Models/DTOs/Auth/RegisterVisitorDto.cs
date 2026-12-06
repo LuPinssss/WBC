@@ -32,7 +32,7 @@ public class RegisterVisitorDto
     [StringLength(20, MinimumLength = 7)]
     public string ContactNumber { get; set; } = string.Empty;
 
-    [StringLength(100)]
+    [StringLength(50)]
     public string? RelationshipToPrisoner { get; set; }
 
     [Required]

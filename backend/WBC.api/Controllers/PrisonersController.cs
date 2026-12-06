@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.RateLimiting;
 using AutoMapper;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
@@ -137,6 +138,7 @@ public class PrisonersController : ControllerBase
     // Privacy-safe prisoner verification for visitor portal: requires FullName + (InmateNumber or DateOfBirth)
     // and strictly matches Active prisoner records only.
     [Authorize(Roles = "Visitor,Super Admin,Administrator,Personnel")]
+    [EnableRateLimiting("LookupPolicy")]
     [HttpPost("verify")]
     public async Task<IActionResult> VerifyPrisonerForVisit(VerifyPrisonerRequestDto dto)
     {

@@ -305,6 +305,7 @@ export function ConfirmationModal({
   busy = false,
   onConfirm,
   onCancel,
+  children = null,
 }) {
   if (!open) return null;
   return (
@@ -334,6 +335,7 @@ export function ConfirmationModal({
         </div>
         <div className="sa-modal-body">
           <p className="sa-muted">{message}</p>
+          {children}
         </div>
         <div className="sa-modal-footer">
           <button

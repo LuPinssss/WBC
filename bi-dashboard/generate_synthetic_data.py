@@ -6,6 +6,8 @@ from dotenv import load_dotenv
 from faker import Faker
 from sqlalchemy import URL, create_engine, text
 
+from db_names import SOURCE_DB
+
 # Reproducible synthetic data
 SEED = 2026
 random.seed(SEED)
@@ -16,8 +18,9 @@ fake = Faker("en_PH")
 # Load the existing BI project environment
 load_dotenv(Path(__file__).with_name(".env"))
 
-# Explicitly target the restored operational database
-SOURCE_DATABASE = "wbc_db_restored"
+# Target operational database. Defaults to wbc_db; set SYNTHETIC_TARGET_DB in .env to
+# generate into a copy instead (recommended: never test on the live database first).
+SOURCE_DATABASE = os.getenv("SYNTHETIC_TARGET_DB", SOURCE_DB).strip()
 
 required = [
     "DB_HOST",
@@ -348,7 +351,7 @@ def check_insertion_safety(prisoners, cells):
             text("SELECT DATABASE()")
         ).scalar_one()
 
-        if database_name != "wbc_db_restored":
+        if database_name != SOURCE_DATABASE:
             raise RuntimeError("Incorrect target database.")
 
         existing_synthetic_cells = connection.execute(
@@ -1117,7 +1120,7 @@ def insert_cell_assignments(assignments):
             text("SELECT DATABASE()")
         ).scalar_one()
 
-        if database_name != "wbc_db_restored":
+        if database_name != SOURCE_DATABASE:
             raise RuntimeError("Incorrect target database.")
 
         existing_count = connection.execute(
@@ -1603,7 +1606,7 @@ def insert_separation_restrictions(restrictions):
             text("SELECT DATABASE()")
         ).scalar_one()
 
-        if database != "wbc_db_restored":
+        if database != SOURCE_DATABASE:
             raise RuntimeError(
                 f"Unexpected database: {database}"
             )
@@ -1858,7 +1861,7 @@ def insert_visitor_accounts_and_profiles(accounts, profiles):
             text("SELECT DATABASE()")
         ).scalar_one()
 
-        if database != "wbc_db_restored":
+        if database != SOURCE_DATABASE:
             raise RuntimeError("Incorrect database")
 
         users_before = connection.execute(

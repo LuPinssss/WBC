@@ -235,7 +235,7 @@ export default function SystemMonitoring({ subView = "system-config", currentUse
         <div className="sa-mini-stats">
           <div>
             <span>ASP.NET Core Web API</span>
-            <strong>{wbcApi.baseUrl}</strong>
+            <strong>{wbcApi.baseUrl || `${window.location.origin} (same origin)`}</strong>
           </div>
           <div>
             <span>Operational DB (wbc_db)</span>
@@ -270,7 +270,7 @@ export default function SystemMonitoring({ subView = "system-config", currentUse
           <div>
             <h3>Data Warehouse & Python ETL Pipeline Status</h3>
             <p className="sa-card-sub">
-              Tracks <code>wbc_warehouse</code> synchronization (<code>ETLControl</code> watermarks).
+              Tracks <code>db_warehouse</code> synchronization (<code>ETLControl</code> watermarks).
             </p>
           </div>
           <Database size={20} className="sa-text-primary" />

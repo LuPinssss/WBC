@@ -13,16 +13,34 @@ using WBC.api.Mapping;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
 using WBC.api.Services.AI;
+using WBC.api.Services.Email;
+using WBC.api.Services.Security;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Allow any origin/port/device during development
+// CORS
+// Cors:AllowedOrigins lists the website addresses allowed to call the API, e.g.
+//   "Cors": { "AllowedOrigins": [ "https://wbc.example.gov" ] }
+// or the environment variable Cors__AllowedOrigins__0=https://wbc.example.gov
+// Development with no list configured: any origin (handy for phones on the LAN).
+// Any other environment with no list: no cross-origin calls at all (same-origin still works).
+var allowedOrigins = CorsSettings.ReadAllowedOrigins(builder.Configuration);
+var allowAnyOrigin = allowedOrigins.Length == 0 && builder.Environment.IsDevelopment();
+
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("DevCorsPolicy", policy =>
+    options.AddPolicy(CorsSettings.PolicyName, policy =>
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyHeader()
+        if (allowAnyOrigin)
+        {
+            policy.AllowAnyOrigin();
+        }
+        else
+        {
+            policy.WithOrigins(allowedOrigins);
+        }
+
+        policy.AllowAnyHeader()
               .AllowAnyMethod()
               .WithExposedHeaders("X-Total-Count");
     });
@@ -144,6 +162,32 @@ builder.Services.AddRateLimiter(options =>
     options.RejectionStatusCode =
         StatusCodes.Status429TooManyRequests;
 
+    // Forgot / reset password: 5 requests per 15 minutes per IP, so codes cannot be
+    // brute-forced and the mailbox cannot be flooded.
+    options.AddPolicy("PasswordResetPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 5,
+                Window = TimeSpan.FromMinutes(15),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
+    // Visitor prisoner lookup (api/prisoners/verify): 20 per minute per IP, so prisoner
+    // records cannot be harvested by guessing names and inmate numbers.
+    options.AddPolicy("LookupPolicy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
     options.AddPolicy("LoginPolicy", context =>
     {
         var ipAddress = context.Connection.RemoteIpAddress?
@@ -195,10 +239,27 @@ builder.Services.AddScoped<CellEligibilityAndFallbackService>();
 builder.Services.AddHttpClient<GeminiCellRankerService>();
 builder.Services.AddSingleton<MongoAiRepository>();
 
-// In-memory cache for password reset tokens
-builder.Services.AddMemoryCache();
+// Email (password reset codes). Configure Email:Smtp:* to send real mail.
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
 
 var app = builder.Build();
+
+if (allowAnyOrigin)
+{
+    app.Logger.LogWarning(
+        "CORS: no Cors:AllowedOrigins configured, so any website may call the API (Development only). " +
+        "Set Cors:AllowedOrigins before going live.");
+}
+else if (allowedOrigins.Length == 0)
+{
+    app.Logger.LogWarning(
+        "CORS: no Cors:AllowedOrigins configured. Browsers on other origins cannot call the API. " +
+        "Serve the website from the same origin or set Cors:AllowedOrigins.");
+}
+else
+{
+    app.Logger.LogInformation("CORS: allowed origins {Origins}", string.Join(", ", allowedOrigins));
+}
 
 // The Warehouse BI / Analytics pages need their own read-only connection string.
 if (string.IsNullOrWhiteSpace(
@@ -218,7 +279,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseRouting();
-app.UseCors("DevCorsPolicy");
+app.UseCors(CorsSettings.PolicyName);
 app.UseRateLimiter();
 
 // Authentication must come before Authorization
@@ -236,7 +297,7 @@ var checkDatabaseHealth = async (WbcDbContext db) =>
         ? Results.Ok(new
         {
             status = "Healthy",
-            message = "Successfully connected to wbc_db!"
+            message = "Successfully connected to the WBC database."
         })
         : Results.Problem(
             "Could not connect to the database.",

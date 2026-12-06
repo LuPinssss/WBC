@@ -55,6 +55,7 @@ export const SUPERADMIN_NAV_SECTIONS = [
     items: [
       { key: "cells-records", label: "Cell Records" },
       { key: "cells-assignments", label: "Cell Assignments" },
+      { key: "cells-ai", label: "AI Cell Recommendations" },
     ],
   },
   {

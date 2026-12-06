@@ -8,6 +8,7 @@ using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.Entities;
 using WBC.api.Services;
+using WBC.api.Services.Security;
 
 [ApiController]
 [Route("api/[controller]")]
@@ -55,26 +56,8 @@ public class UsersController : ControllerBase
         string.Equals(roleName, "Personnel", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(roleName, "Visitor", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsStrongPassword(string password, out string error)
-    {
-        if (string.IsNullOrEmpty(password) || password.Length < 8 || password.Length > 128)
-        {
-            error = "Password must contain between 8 and 128 characters.";
-            return false;
-        }
-
-        if (!password.Any(char.IsUpper) ||
-            !password.Any(char.IsLower) ||
-            !password.Any(char.IsDigit) ||
-            !password.Any(ch => !char.IsLetterOrDigit(ch)))
-        {
-            error = "Password must include uppercase, lowercase, a number, and a special character.";
-            return false;
-        }
-
-        error = string.Empty;
-        return true;
-    }
+    private static bool IsStrongPassword(string password, out string error) =>
+        PasswordPolicy.IsStrong(password, out error);
 
     // GET: api/Users/assignable-roles
     [HttpGet("assignable-roles")]

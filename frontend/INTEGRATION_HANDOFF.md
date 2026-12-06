@@ -1,61 +1,108 @@
-# W.B.C — Engineering and AI Handoff
+# W.B.C Frontend Integration Handoff
 
-## Goal and boundaries
+Last updated: 2026-12-06. This replaces the earlier handoff, which described a SQL Server backend and
+hard-coded data. None of that applies any more: every page now talks to the ASP.NET Core API, which
+stores everything in MariaDB.
 
-Turn the current React/Vite administrative interface into a **working, backend-connected** prison cell separation and visitation management system. Current source is primarily `src/App.jsx`, `src/App.css`, `src/Icons.jsx`. The backend is expected to be **ASP.NET Core Web API + SQL Server**; existing backend code and route names must be inspected before wiring any endpoints. **Do not assume the endpoints below already exist.**
+## How the pieces fit
 
-## Current reality (do not misrepresent)
+| Part | Where | Notes |
+|---|---|---|
+| Website | `frontend/` (React 19 + Vite) | One app, four portals chosen by role in `src/App.jsx` |
+| API | `backend/WBC.api` (ASP.NET Core 8) | JWT auth, role checks on every controller |
+| Main database | MariaDB `wbc_db` | Entity Framework Core (Pomelo) |
+| Data warehouse | MariaDB `db_warehouse` | Read-only from the API (`ConnectionStrings:WbcWarehouse`), loaded by `bi-dashboard/etl.py` |
+| AI store | MongoDB `wbc_ai_db` | Recommendation logs, 3-minute cache, BI insights. Optional |
+| AI model | Google Gemini | Optional. Without a key the rule-based ranking is used |
 
-- UI includes Dashboard, Prisoners, Cells, Restrictions, Visit Requests, Transfers, Reports, Users & Roles, Settings.
-- Lists and mutations currently use hardcoded arrays and React `useState`. Refresh may lose changes.
-- Authentication and permissions are not enforced by the server. Audit logs are client-side and not tamper-resistant. CSV exports are based on local data.
-- Some actions display placeholders instead of calling APIs. The facility data and staff account are illustrative.
-- **No real operational deployment** until all security and data requirements are met.
+## Portals
 
-## Implementation order
+| Role | Address | Entry file | API client it uses |
+|---|---|---|---|
+| Visitor | `/` | `src/visitor/VisitorApp.jsx` | `src/api/client.js` |
+| Personnel | `/employee/*` | `src/employee/EmployeeApp.jsx` | `src/employee/data/apiClient.js` |
+| Administrator | `/#/admin` | `src/AdminApp.jsx` | `src/services/adminApi.js` (on top of `api/client.js`) |
+| Super Admin | `/#/superadmin` | `src/SuperAdminApp.jsx` | `src/services/wbcApi.js` |
 
-1. Inspect the actual ASP.NET Core controllers, DTOs, database schema and authorization configuration; document supported routes. Do not invent production routes.
-2. Create `src/api/` for a single configurable HTTP client (`VITE_API_BASE_URL`), typed request/response contracts or runtime validation, consistent error handling, and authenticated requests. Never put secrets in Vite env variables.
-3. Add secure sign-in/session management and backend-enforced RBAC: Admin, Supervisor/Approver, Guard/Staff, Visitor (separate public portal). Follow least privilege.
-4. Connect prisoner and cell lists and create/update operations; validate capacity, maintenance, and prisoner status on the server.
-5. Connect separation restrictions and conflict detection. Validate pairs server-side and recalculate on assignment/restriction changes.
-6. Implement transfer workflow: request -> supervisor review -> atomic reassignment, with server-side conflict/capacity checks, optimistic concurrency or locking, and audit entries.
-7. Implement visitor accounts, prisoner search with privacy controls, visit requests, staff approvals/rejections, visiting hours/capacity limits and notifications. Visitors may submit requests but must not edit/manage them after submission.
-8. Implement server-generated reports, protected CSV export, immutable/auditable event records and facility settings persistence.
-9. Add unit, API integration, permission, conflict/concurrency and end-to-end tests. Verify error/loading/empty states and accessibility.
+## One HTTP layer
 
-## Suggested API contract to negotiate with backend team (not confirmed routes)
+All four clients now call `src/api/http.js`, which owns:
 
-| Domain | Example operations to design together |
-| --- | --- |
-| Authentication | login, logout, current user, role/permissions |
-| Prisoners | list, detail, create/update, status, assigned cell |
-| Cells | list, occupancy, capacity, maintenance, assignment availability |
-| Restrictions | list, create, deactivate, current conflicts |
-| Transfers | create request, available cells, approve/reject, execute reassignment |
-| Visits | submit request, list pending, approve/reject, schedule |
-| Staff | accounts, roles, status, access policies |
-| Reports | audit events, filtered exports, dashboards |
-| Settings | facility info, visiting windows, policies |
+- the API address: `VITE_API_URL` (or `VITE_API_BASE_URL`) if set, otherwise the website's own origin.
+  Vite (`npm run dev` / `npm run preview`) and the Docker nginx forward `/api` and `/health` to the API,
+  so no CORS setup is needed for those;
+- adding `Authorization: Bearer <token>`;
+- turning error answers into an `ApiError` with the API's `message` (or flattened validation errors);
+- reading `X-Total-Count` for paged lists;
+- firing the `wbc:unauthorized` browser event on a 401.
 
-## Safety-critical acceptance criteria
+The older files keep their function names (`apiRequest`, `wbcApi.*`, `adminApi.*`) so pages did not change.
+New code should use `wbcApi`/`adminApi`, or `httpRequest` directly.
 
-- Server denies unauthorized actions regardless of what the UI displays.
-- Every cell assignment enforces capacity, maintenance, and separation constraints in a transaction.
-- No visitor can enumerate private prisoner information or access another visitor's requests.
-- Every sensitive change records authenticated actor, timestamp, before/after or structured event details, and decision reason.
-- Approvals cannot be performed by an unauthorized user or bypassed by direct API calls.
-- Data persists across browser refresh and different staff sessions.
-- No seeded fictional records are presented as real operational data.
+Sessions: the main login stores `{ token, role, ... }` in `localStorage["wbc_auth"]`. The Super Admin
+console's own sign-in stores `wbc_jwt_token` (session or local storage). A new main sign-in clears the
+console token.
 
-## Design tokens
+## Paged endpoints
 
-Poppins; `#1A237E` primary, `#0D1452` sidebar/deep navy, `#3949AB` interactive blue, `#F9A825` warning/pending, `#DDD9FF` soft highlight, `#F4F6FF` background, `#2E2E2E` text, `#757575` secondary text. Keep the interface simple for guards.
+`GET /api/CellAssignments` and `GET /api/SeparationRestrictions` return 50 rows unless you pass
+`page` and `pageSize` (max 200). The total is in the `X-Total-Count` header. `wbcApi.*.getAll()` and
+`adminApi` fetch every page for you; pass `{ active: true }` when only current rows are needed.
 
-## Collaboration / GitHub
+## Endpoints (what exists today)
 
-Repository: `LuPinssss/WBC-Prisoner-Cell-Separation-and-Visitation-Management-System`. Work on `feature/admin-frontend` (or a new feature branch created from it), **not `main`**. Do not merge without team review. Commit source code, README and lockfile; exclude `node_modules/`, `dist/`, `.vs/`. Before pushing run `npm.cmd run build`, `git branch --show-current`, and `git diff --cached --stat`.
+Roles: SA = Super Admin, AD = Administrator, PE = Personnel, VI = Visitor. "Any" = any signed-in user.
 
-## Instructions for another AI assistant
+| Area | Method and route | Roles |
+|---|---|---|
+| Auth | `POST /api/Auth/register`, `/login`, `/forgot-password`, `/reset-password` | Anonymous (rate limited) |
+| Auth | `GET/PUT /api/Auth/me`, `POST /api/Auth/change-password` | Any |
+| Users | `GET/POST /api/Users`, `GET/PUT/DELETE /api/Users/{id}`, `PATCH /api/Users/{id}/activate`, `/deactivate`, `GET /api/Users/assignable-roles` | SA, AD (AD only for Personnel and Visitor accounts) |
+| Users | `POST /api/Users/{id}/reset-password` | SA |
+| Roles, Audit logs | `GET /api/Roles`, `GET /api/AuditLogs?page&pageSize&sort` | SA |
+| Prisoners | `GET/POST /api/Prisoners`, `GET/PUT/DELETE /api/Prisoners/{id}` (DELETE = mark Inactive) | SA, AD, PE |
+| Prisoners | `POST /api/Prisoners/verify` (name + inmate number or birth date) | VI and staff (20 per minute) |
+| Sentences | `GET/POST /api/PrisonerSentences`, `GET/PUT /api/PrisonerSentences/{id}`, `GET /api/PrisonerSentences/prisoner/{prisonerId}` | SA, AD, PE |
+| Cells | `GET/POST /api/Cells`, `GET/PUT/DELETE /api/Cells/{id}` (DELETE = mark Inactive) | SA, AD, PE |
+| Assignments | `GET/POST /api/CellAssignments`, `POST /api/CellAssignments/transfer`, `GET/PUT /api/CellAssignments/{id}`, `DELETE /api/CellAssignments/{id}?reason=` (release) | SA, AD, PE |
+| AI | `GET /api/CellAssignments/recommendations?prisonerId=`, `POST /api/CellAssignments/recommendations/outcome` | SA, AD, PE |
+| AI | `GET /api/CellAssignments/recommendations/status`, `GET /api/CellAssignments/recommendations/history?limit=` | SA, AD |
+| Restrictions | `GET/POST /api/SeparationRestrictions` (POST on an inactive pair reactivates it), `GET/PUT /api/SeparationRestrictions/{id}`, `DELETE /api/SeparationRestrictions/{id}?reason=` (deactivate) | SA, AD, PE |
+| Visitors | `GET /api/Visitors`, `GET /api/Visitors/{id}/verification-id` (logged) | SA, AD, PE |
+| Visitors | `PUT /api/Visitors/{id}/verification`, `DELETE /api/Visitors/{id}` | SA, AD |
+| Visitors | `GET /api/Visitors/me`, `POST /api/Visitors/me/profile-update-request`, `GET /api/Visitors/me/profile-update-status` | VI |
+| Visitors | `GET /api/Visitors/profile-update-requests?status=`, `PUT /api/Visitors/profile-update-requests/{id}/decision?approve=` | SA, AD, PE (requests that change the ID need SA or AD) |
+| Visits | `GET /api/VisitAppointments`, `PUT .../{id}/decision?approve=`, `.../{id}/check-in`, `.../{id}/check-out` | SA, AD, PE |
+| Visits | `GET /api/VisitAppointments/my`, `POST /api/VisitAppointments` | VI |
+| Visits | `GET /api/VisitAppointments/availability?date=` or `?month=`, `GET/PUT/DELETE /api/VisitAppointments/{id}` | Any (owner checks inside) |
+| Reports | `GET /api/reports/*`, `POST /api/reports/ai-summary`, `/ai-prisoner-report` | SA, AD, PE |
+| Warehouse | `GET /api/warehouse/analytics?from&to`, `GET /api/warehouse/etl-status` | SA |
+| Health | `GET /health`, `/api/health`, `/api/health/database` | Anonymous |
 
-Inspect source and backend first. Identify the real routes and DTOs. Propose the smallest testable integration increment. Implement actual persistence and server authorization; don't just rename “demo” labels. Preserve existing design and working pages. Explain any unavailable backend prerequisites rather than claiming completion.
+Swagger at `http://localhost:5214/swagger` (Development) shows request and response shapes.
+
+## Rules the API enforces (do not rely on the UI alone)
+
+- Cell assignment: prisoner active, one active cell per prisoner, cell not Inactive/Maintenance, capacity,
+  security level match, gender (also a database trigger), separation restrictions. Gemini only ranks cells
+  that already pass these checks.
+- Visits: only verified, active visitors book; times must sit inside one visiting window
+  (08:00-09:30, 09:45-11:15, 13:00-14:30, 15:00-16:30, 17:00-18:30) with per-window capacity, also when
+  rescheduling; approval refuses past visits and visitors or prisoners that are no longer eligible;
+  check-in only on the day of the visit (UTC+8).
+- Passwords: 8-128 characters with upper case, lower case, digit and symbol, everywhere a password is set.
+- Password reset: the code is emailed (SMTP settings `Email:*`), stored only as a SHA-256 hash in
+  `passwordresettokens`, valid 15 minutes, one use, 5 wrong tries.
+- Visitor profile changes after verification go through `visitorprofileupdaterequests`; staff approve or reject.
+- CORS: `Cors:AllowedOrigins`. Development with nothing set allows any origin.
+
+## Tests
+
+- API: `dotnet test backend/WBC.api.Tests` (password rules, reset codes, CORS parsing, housing rules).
+- Website: `npm test` in `frontend` (HTTP layer, password rule).
+
+## Known gaps
+
+- JWTs stay valid for up to 60 minutes after a password change (deactivated accounts are blocked at once).
+- No end-to-end browser tests yet.
+- Email delivery needs an SMTP account; there is no SMS option.

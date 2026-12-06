@@ -61,9 +61,31 @@ const PERMISSION_MATRIX = [
     Visitor: false,
   },
   {
+    capability: "AI Cell Recommendations (Gemini, rule-based fallback)",
+    "Super Admin": true,
+    Administrator: true,
+    Personnel: true,
+    Visitor: false,
+  },
+  {
+    capability: "AI Recommendation Status & History",
+    "Super Admin": true,
+    Administrator: true,
+    Personnel: false,
+    Visitor: false,
+  },
+  {
+    // Matches ReportsController: [Authorize(Roles = "Super Admin,Administrator,Personnel")]
     capability: "Access Operational Reports & Analytics",
     "Super Admin": true,
     Administrator: true,
+    Personnel: true,
+    Visitor: false,
+  },
+  {
+    capability: "Data Warehouse BI (db_warehouse)",
+    "Super Admin": true,
+    Administrator: false,
     Personnel: false,
     Visitor: false,
   },

@@ -102,7 +102,6 @@ export default function Home() {
     cells,
     restrictions,
     activityLog,
-    pendingApprovals = 0,
     loading: prisonersLoading,
     error: prisonersError,
   } = usePrisoners();
@@ -200,19 +199,6 @@ export default function Home() {
       description: "All active cells are at full capacity. Add a new cell or adjust housing to accommodate waiting inmates.",
       cta: "Add new cell",
       to: "/employee/cells/new",
-    },
-    pendingApprovals > 0 && {
-      id: "approvals",
-      tone: "warn",
-      count: pendingApprovals,
-      shortLabel: "Pending approval",
-      label:
-        pendingApprovals === 1
-          ? "Assignment waiting for approval"
-          : "Assignments waiting for approval",
-      description: "Cell assignment requests require supervisor review and approval before placement is finalized.",
-      cta: "Review",
-      to: "/employee/assignments",
     },
     pendingAppointments.length > 0 && {
       id: "pending-visits",

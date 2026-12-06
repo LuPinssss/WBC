@@ -4,7 +4,7 @@ using MySqlConnector;
 
 namespace WBC.api.Controllers;
 
-/// Read-only BI data from the data warehouse (wbc_warehouse_restored).
+/// Read-only BI data from the data warehouse (db_warehouse).
 /// Uses its own connection string (ConnectionStrings:WbcWarehouse) so the API never
 /// needs write access to the warehouse. Super Admin only; the browser never talks to the DB.
 [ApiController]
@@ -189,7 +189,7 @@ public class WarehouseController : ControllerBase
         MySqlException { Number: 1044 or 1142 or 1143 } =>
             "The BI account is not allowed to read the data warehouse. Grant it SELECT on the warehouse database.",
         MySqlException { Number: 1049 } =>
-            "The warehouse database named in ConnectionStrings:WbcWarehouse does not exist (expected wbc_warehouse_restored).",
+            "The warehouse database named in ConnectionStrings:WbcWarehouse does not exist (expected db_warehouse).",
         MySqlException { Number: 1146 } =>
             "A warehouse table is missing (DimPrisoner, DimCell, FactCellAssignment or ETLControl). Run the ETL or restore the warehouse database.",
         MySqlException =>

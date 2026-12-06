@@ -550,10 +550,11 @@ function EmployeeNotifications({ pendingProfileUpdates = [] }) {
 
 /* ---------- Layout ---------- */
 export default function EmployeeLayout({ theme: externalTheme, onToggleTheme }) {
-  const { currentOfficer, pendingApprovals = 0 } = usePrisoners();
+  const { currentOfficer } = usePrisoners();
   const { pendingProfileUpdates = [] } = useVisitors();
+  // Cell assignments take effect immediately (there is no approval step in the API),
+  // so the only sidebar badge is pending visitor profile updates.
   const badgeCounts = {
-    pendingApprovals,
     pendingProfileUpdates: pendingProfileUpdates.length,
   };
 

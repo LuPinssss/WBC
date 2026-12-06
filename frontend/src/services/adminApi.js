@@ -150,9 +150,11 @@ export const adminApi = {
       body: JSON.stringify(data),
     }),
 
-  releaseCellAssignment: (id) =>
-    apiRequest(`/cellassignments/${id}/release`, {
-      method: "POST",
+  // The API releases an assignment with DELETE /api/cellassignments/{id}?reason=...
+  // (there is no /release route; the old POST always failed with 404/405).
+  releaseCellAssignment: (id, reason = "") =>
+    apiRequest(`/cellassignments/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`, {
+      method: "DELETE",
     }),
 
   transferCellAssignment: (data) =>

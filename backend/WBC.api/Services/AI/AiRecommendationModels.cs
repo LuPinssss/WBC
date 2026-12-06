@@ -55,3 +55,16 @@ public sealed record RecordRecommendationOutcomeRequest(
     string Outcome, // "Accepted" | "Overridden" | "Rejected"
     string? Notes
 );
+
+public sealed record AiRecommendationLogItem(
+    string RecommendationId,
+    string Source,
+    string? FallbackReason,
+    string? SecurityClassification,
+    int EligibleCellCount,
+    string? TopCellNumber,
+    int? TopScore,
+    string? Outcome,
+    int? ChosenCellId,
+    DateTime? CreatedAt
+);

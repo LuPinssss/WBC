@@ -230,4 +230,64 @@ public sealed class MongoAiRepository
             TripCircuit();
         }
     }
+    public bool IsConfigured => _database != null;
+
+    // Recent recommendation runs for the Super Admin AI page (newest first).
+    // Returns null when MongoDB is not configured or not reachable.
+    public async Task<List<AiRecommendationLogItem>?> TryGetRecentRecommendationsAsync(int limit, CancellationToken ct = default)
+    {
+        if (_database == null || !IsAvailable()) return null;
+        try
+        {
+            await EnsureIndexesAsync(ct);
+            var col = _database.GetCollection<BsonDocument>("ai_cell_recommendations");
+            var docs = await col.Find(FilterDefinition<BsonDocument>.Empty)
+                .Sort(Builders<BsonDocument>.Sort.Descending("createdAt"))
+                .Limit(Math.Clamp(limit, 1, 200))
+                .ToListAsync(ct);
+
+            return docs.Select(d =>
+            {
+                var ranked = d.GetValue("rankedCells", new BsonArray()).AsBsonArray;
+                var top = ranked.Count > 0 && ranked[0].IsBsonDocument ? ranked[0].AsBsonDocument : null;
+                var outcome = d.GetValue("outcome", BsonNull.Value);
+                var outcomeDoc = outcome.IsBsonDocument ? outcome.AsBsonDocument : null;
+                var fact = d.GetValue("prisonerFact", BsonNull.Value);
+                var factDoc = fact.IsBsonDocument ? fact.AsBsonDocument : null;
+
+                return new AiRecommendationLogItem(
+                    RecommendationId: d.GetValue("recommendationId", "").ToString() ?? "",
+                    Source: d.GetValue("source", "").ToString() ?? "",
+                    FallbackReason: d.GetValue("fallbackReason", BsonNull.Value).IsBsonNull ? null : d["fallbackReason"].ToString(),
+                    SecurityClassification: factDoc?.GetValue("securityClassification", "").ToString(),
+                    EligibleCellCount: d.GetValue("eligibleCellCount", 0).ToInt32(),
+                    TopCellNumber: top?.GetValue("cellNumber", "").ToString(),
+                    TopScore: top != null ? top.GetValue("score", 0).ToInt32() : null,
+                    Outcome: outcomeDoc?.GetValue("status", BsonNull.Value).IsBsonNull == false ? outcomeDoc["status"].ToString() : null,
+                    ChosenCellId: outcomeDoc != null && outcomeDoc.GetValue("chosenCellId", BsonNull.Value).IsNumeric ? outcomeDoc["chosenCellId"].ToInt32() : null,
+                    CreatedAt: d.GetValue("createdAt", BsonNull.Value).IsValidDateTime ? d["createdAt"].ToUniversalTime() : null);
+            }).ToList();
+        }
+        catch
+        {
+            TripCircuit();
+            return null;
+        }
+    }
+
+    // Quick reachability check for the Super Admin AI status card.
+    public async Task<bool> PingAsync(CancellationToken ct = default)
+    {
+        if (_database == null) return false;
+        try
+        {
+            await _database.RunCommandAsync((Command<BsonDocument>)"{ ping: 1 }", cancellationToken: ct);
+            return true;
+        }
+        catch
+        {
+            TripCircuit();
+            return false;
+        }
+    }
 }

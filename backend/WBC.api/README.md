@@ -59,9 +59,10 @@ WBC.api/
 
 1. Start Apache and MySQL from XAMPP.
 2. Open phpMyAdmin.
-3. Create a database named `wbc_db`.
-4. Import the provided WBC database SQL backup.
-5. Confirm that the database tables and relationships have been restored.
+3. Create a database named `wbc_db` and import `wbc_db.sql`.
+4. Create a database named `db_warehouse` and import `db_warehouse.sql` (the reporting warehouse).
+5. Run `database/migrations/2026-12-06_v2_security_and_profile_requests.sql` against `wbc_db`. It adds the `passwordresettokens` and `visitorprofileupdaterequests` tables and moves any old profile-change requests out of the audit log. It is safe to run more than once.
+6. Confirm that the tables and relationships exist.
 
 The backend uses MariaDB through the Pomelo Entity Framework Core provider.
 
@@ -85,6 +86,12 @@ Configure the database connection string using the configuration key expected by
 dotnet user-secrets set "ConnectionStrings:WbcDatabase" "Server=127.0.0.1;Port=3306;Database=wbc_db;User=root;Password=;"
 ```
 
+Configure the warehouse connection string (used by the BI and warehouse endpoints):
+
+```powershell
+dotnet user-secrets set "ConnectionStrings:WbcWarehouse" "Server=127.0.0.1;Port=3306;Database=db_warehouse;User=root;Password=;"
+```
+
 Configure the JWT signing key:
 
 ```powershell
@@ -95,6 +102,23 @@ Configure the AES encryption key:
 
 ```powershell
 dotnet user-secrets set "Encryption:Key" "YOUR_BASE64_ENCODED_AES_KEY"
+```
+
+Optional settings:
+
+```powershell
+# Browser origins allowed to call the API (CORS). Required outside Development.
+dotnet user-secrets set "Cors:AllowedOrigins:0" "http://localhost:5173"
+
+# SMTP for password-reset codes. Without a host, Development logs the code to the console instead.
+dotnet user-secrets set "Email:From" "no-reply@your-domain"
+dotnet user-secrets set "Email:Smtp:Host" "smtp.your-provider.com"
+dotnet user-secrets set "Email:Smtp:Port" "587"
+dotnet user-secrets set "Email:Smtp:Username" "SMTP_USER"
+dotnet user-secrets set "Email:Smtp:Password" "SMTP_PASSWORD"
+
+# Gemini for AI cell recommendations. Without it the rule-based ranking is used.
+dotnet user-secrets set "Gemini:ApiKey" "YOUR_GEMINI_KEY"
 ```
 
 **Important:**
@@ -132,6 +156,16 @@ dotnet run
 
 The application uses the launch profiles defined in `Properties/launchSettings.json` during local development.
 
+## Run the Tests
+
+From the `backend` folder:
+
+```powershell
+dotnet test WBC.api.Tests
+```
+
+The tests cover the password policy, reset-code hashing, CORS origin parsing and the cell rules. They need no database.
+
 ## Swagger Documentation
 
 When running in the Development environment, Swagger is available at:
@@ -168,7 +202,9 @@ The backend implements several security controls:
 - JWT-based authentication.
 - Role-based authorization.
 - Active-account validation.
-- Login rate limiting.
+- Login, password-reset and prisoner-lookup rate limiting.
+- Password-reset codes sent by email, stored only as SHA-256 hashes, single use, 15-minute expiry, 5 tries.
+- CORS limited to the origins in `Cors:AllowedOrigins`.
 - Failed-login account lockout.
 - Password hashing.
 - AES-256-GCM encryption for visitor identification numbers.

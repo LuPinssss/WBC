@@ -10,7 +10,7 @@ export const EMPLOYEE_NAV_ITEMS = [
   { id: "prisoners",    label: "Prisoner Management",     to: "/employee/prisoners",    icon: Users,          group: "Inmates" },
   { id: "cells",        label: "Cell Management",         to: "/employee/cells",        icon: Building2,      group: "Inmates" },
   { id: "restrictions", label: "Separation Restrictions", to: "/employee/restrictions", icon: ShieldAlert,    group: "Inmates" },
-  { id: "assignments",  label: "Cell Assignments",        to: "/employee/assignments",  icon: ClipboardCheck, group: "Inmates", badgeKey: "pendingApprovals" },
+  { id: "assignments",  label: "Cell Assignments",        to: "/employee/assignments",  icon: ClipboardCheck, group: "Inmates" },
   { id: "visitors",     label: "Visitor Management",      to: "/employee/visitors",     icon: UserCheck,      group: "Visits", badgeKey: "pendingProfileUpdates" },
   { id: "visitation",   label: "Visitation Management",   to: "/employee/visitation",   icon: CalendarDays,   group: "Visits" },
   { id: "reports",      label: "Reports and Analytics",   to: "/employee/reports",      icon: BarChart3,      group: "System" },

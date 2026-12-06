@@ -496,6 +496,18 @@ public class CellAssignmentsController : ControllerBase
                 message = "A conflicting assignment already exists. Please refresh and try again."
             });
         }
+        catch (DbUpdateException ex)
+            when (ex.InnerException is MySqlException triggerException &&
+                  triggerException.Number == 1644)
+        {
+            // Raised by the gender_cell_constraint.sql triggers (SIGNAL SQLSTATE '45000').
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                message = triggerException.Message
+            });
+        }
         catch
         {
             await transaction.RollbackAsync();
@@ -822,6 +834,18 @@ public class CellAssignmentsController : ControllerBase
                 message = "A conflicting assignment already exists. Please refresh and try again."
             });
         }
+        catch (DbUpdateException ex)
+            when (ex.InnerException is MySqlException triggerException &&
+                  triggerException.Number == 1644)
+        {
+            // Raised by the gender_cell_constraint.sql triggers (SIGNAL SQLSTATE '45000').
+            await transaction.RollbackAsync();
+
+            return Conflict(new
+            {
+                message = triggerException.Message
+            });
+        }
         catch
         {
             await transaction.RollbackAsync();
@@ -1037,6 +1061,68 @@ public class CellAssignmentsController : ControllerBase
         }
     }
 
+    // GET: api/cellassignments/recommendations/status
+    // Super Admin AI console: is Gemini configured, which model, is MongoDB reachable.
+    [Authorize(Roles = "Super Admin,Administrator")]
+    [HttpGet("recommendations/status")]
+    public async Task<IActionResult> GetRecommendationStatus(
+        [FromServices] GeminiCellRankerService gemini,
+        [FromServices] MongoAiRepository mongo,
+        CancellationToken ct)
+    {
+        var mongoReachable = mongo.IsConfigured && await mongo.PingAsync(ct);
+        return Ok(new
+        {
+            geminiConfigured = gemini.IsConfigured,
+            geminiModel = gemini.ModelName,
+            mongoConfigured = mongo.IsConfigured,
+            mongoReachable,
+            mode = gemini.IsConfigured ? "Gemini with rule-based fallback" : "Rule-based only (no Gemini key)",
+            checkedAtUtc = DateTime.UtcNow
+        });
+    }
+
+    // GET: api/cellassignments/recommendations/history?limit=50
+    // Recent AI recommendation runs and what staff did with them (from MongoDB wbc_ai_db).
+    [Authorize(Roles = "Super Admin,Administrator")]
+    [HttpGet("recommendations/history")]
+    public async Task<IActionResult> GetRecommendationHistory(
+        [FromServices] MongoAiRepository mongo,
+        CancellationToken ct,
+        [FromQuery] int limit = 50)
+    {
+        var items = await mongo.TryGetRecentRecommendationsAsync(limit, ct);
+        if (items == null)
+        {
+            return Ok(new
+            {
+                available = false,
+                message = mongo.IsConfigured
+                    ? "MongoDB (wbc_ai_db) is not reachable right now."
+                    : "MongoDB is not configured (MongoDb:ConnectionString), so recommendation history is not stored.",
+                items = Array.Empty<AiRecommendationLogItem>(),
+                summary = (object?)null
+            });
+        }
+
+        var decided = items.Where(i => i.Outcome != null).ToList();
+        return Ok(new
+        {
+            available = true,
+            message = (string?)null,
+            items,
+            summary = new
+            {
+                total = items.Count,
+                bySource = items.GroupBy(i => i.Source).ToDictionary(g => g.Key, g => g.Count()),
+                decided = decided.Count,
+                accepted = decided.Count(i => i.Outcome == "Accepted"),
+                overridden = decided.Count(i => i.Outcome == "Overridden"),
+                rejected = decided.Count(i => i.Outcome == "Rejected")
+            }
+        });
+    }
+
     [HttpGet("recommendations")]
     public async Task<ActionResult<CellRecommendationResponse>> GetRecommendations(
         [FromQuery] int prisonerId,
@@ -1088,6 +1174,8 @@ public class CellAssignmentsController : ControllerBase
         return Ok(new CellRecommendationResponse(recommendationId, prisonerId, "RuleFallback", aiErr, fallbackRanked));
     }
 
+    private static readonly string[] AllowedRecommendationOutcomes = { "Accepted", "Overridden", "Rejected" };
+
     [HttpPost("recommendations/outcome")]
     public async Task<IActionResult> RecordRecommendationOutcome(
         [FromBody] RecordRecommendationOutcomeRequest req,
@@ -1096,6 +1184,16 @@ public class CellAssignmentsController : ControllerBase
     {
         if (string.IsNullOrWhiteSpace(req.RecommendationId) || string.IsNullOrWhiteSpace(req.Outcome))
             return BadRequest(new { message = "RecommendationId and Outcome are required." });
+
+        var outcome = AllowedRecommendationOutcomes.FirstOrDefault(o =>
+            string.Equals(o, req.Outcome.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (outcome == null)
+            return BadRequest(new { message = "Outcome must be Accepted, Overridden or Rejected." });
+
+        if (req.Notes != null && req.Notes.Length > 500)
+            return BadRequest(new { message = "Notes cannot exceed 500 characters." });
+
+        req = req with { Outcome = outcome, RecommendationId = req.RecommendationId.Trim() };
 
         var userId = await GetActiveUserIDAsync();
         await mongo.TryRecordOutcomeAsync(req, userId, ct);

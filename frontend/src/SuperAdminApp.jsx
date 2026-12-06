@@ -11,6 +11,7 @@ import UserManagement from "./pages/superadmin/UserManagement";
 import RoleManagement from "./pages/superadmin/RoleManagement";
 import PrisonerManagement from "./pages/superadmin/PrisonerManagement";
 import CellManagement from "./pages/superadmin/CellManagement";
+import CellAiRecommendations from "./pages/superadmin/CellAiRecommendations";
 import SeparationManagement from "./pages/superadmin/SeparationManagement";
 import VisitorManagement from "./pages/superadmin/VisitorManagement";
 import VisitationManagement from "./pages/superadmin/VisitationManagement";
@@ -179,8 +180,8 @@ export default function SuperAdminApp() {
     try {
       const [visitsRes, rulesRes, assignRes, profileUpdatesRes] = await Promise.allSettled([
         wbcApi.visitAppointments.getAll(),
-        wbcApi.separationRestrictions.getAll(),
-        wbcApi.cellAssignments.getAll(),
+        wbcApi.separationRestrictions.getAll({ active: true }),
+        wbcApi.cellAssignments.getAll({ active: true }),
         wbcApi.visitors.getProfileUpdateRequests("Pending"),
       ]);
 
@@ -315,6 +316,15 @@ export default function SuperAdminApp() {
     if (activeRoute.startsWith("prisoners-")) {
       return (
         <PrisonerManagement
+          subView={activeRoute}
+          globalSearch={globalSearch}
+          refreshSignal={refreshSignal}
+        />
+      );
+    }
+    if (activeRoute === "cells-ai") {
+      return (
+        <CellAiRecommendations
           subView={activeRoute}
           globalSearch={globalSearch}
           refreshSignal={refreshSignal}

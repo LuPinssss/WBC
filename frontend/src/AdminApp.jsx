@@ -1601,7 +1601,7 @@ export default function AdminApp({ user, onLogout } = {}) {
                                   onClick={() =>
                                     runMutation(
                                       () =>
-                                        adminApi.releaseCellAssignment(aid),
+                                        adminApi.releaseCellAssignment(aid, "Released via Administrator portal"),
                                       `Assignment #${aid} released.`
                                     )
                                   }

@@ -5,6 +5,9 @@ Status: COMPLETED AND RECONCILED
 
 ## Databases
 
+> **Note (2026-12-06):** the databases were renamed after this run. `wbc_db_restored` is now `wbc_db` and `wbc_warehouse_restored` is now `db_warehouse`. The names below are kept as they were on the day of the run, because they match the backup file names.
+
+
 Source: wbc_db_restored
 Warehouse: wbc_warehouse_restored
 Database Server: MariaDB 10.4.32

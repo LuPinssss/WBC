@@ -139,6 +139,8 @@ public class VisitAppointmentsController : ControllerBase
         return await query.AnyAsync();
     }
 
+    private const int MaxPurposeLength = 255;
+
     // Canonical slot window rules shared across Visitor Portal and Visitation Management.
     private static readonly (string Id, TimeOnly Start, TimeOnly End, int MaxSlots)[] SlotWindows =
     {
@@ -148,6 +150,33 @@ public class VisitAppointmentsController : ControllerBase
         ("EVENING_1", new TimeOnly(15, 0), new TimeOnly(16, 30), 4),
         ("NIGHT_1", new TimeOnly(17, 0), new TimeOnly(18, 30), 3),
     };
+
+    // A booking must sit inside one published visiting window (e.g. 08:00-09:30).
+    // Without this check the API accepted any time, such as 02:00, and counted it
+    // against the nearest window.
+    private static bool IsWithinSlotWindow(TimeOnly startTime, TimeOnly endTime, out string errorMessage)
+    {
+        var fits = SlotWindows.Any(w => startTime >= w.Start && endTime <= w.End && endTime > startTime);
+        errorMessage = fits
+            ? string.Empty
+            : "Visits must be booked inside one visiting window: " +
+              string.Join(", ", SlotWindows.Select(w => $"{w.Start:HH\\:mm}-{w.End:HH\\:mm}")) + ".";
+        return fits;
+    }
+
+    private async Task<bool> IsSlotWindowFullAsync(DateOnly date, TimeOnly startTime, int? excludeAppointmentID = null)
+    {
+        var (windowId, windowCap) = ResolveSlotWindow(startTime);
+        var starts = await _context.visitappointments
+            .Where(a =>
+                a.AppointmentDate == date &&
+                a.Status != "Cancelled" &&
+                a.Status != "Rejected" &&
+                (!excludeAppointmentID.HasValue || a.AppointmentID != excludeAppointmentID.Value))
+            .Select(a => a.StartTime)
+            .ToListAsync();
+        return starts.Count(st => ResolveSlotWindow(st).Id == windowId) >= windowCap;
+    }
 
     private static (string Id, int MaxSlots) ResolveSlotWindow(TimeOnly startTime)
     {
@@ -428,6 +457,16 @@ public class VisitAppointmentsController : ControllerBase
             return BadRequest(new { message = timeError });
         }
 
+        if (!IsWithinSlotWindow(createDto.StartTime, createDto.EndTime, out var windowError))
+        {
+            return BadRequest(new { message = windowError });
+        }
+
+        if (createDto.Purpose != null && createDto.Purpose.Trim().Length > MaxPurposeLength)
+        {
+            return BadRequest(new { message = $"Purpose cannot exceed {MaxPurposeLength} characters." });
+        }
+
         await using var transaction =
             await _context.Database.BeginTransactionAsync();
 
@@ -608,6 +647,25 @@ public class VisitAppointmentsController : ControllerBase
             out var timeError))
         {
             return BadRequest(new { message = timeError });
+        }
+
+        if (!IsWithinSlotWindow(updateDto.StartTime, updateDto.EndTime, out var windowError))
+        {
+            return BadRequest(new { message = windowError });
+        }
+
+        if (updateDto.Purpose != null && updateDto.Purpose.Trim().Length > MaxPurposeLength)
+        {
+            return BadRequest(new { message = $"Purpose cannot exceed {MaxPurposeLength} characters." });
+        }
+
+        // Rescheduling must respect the window's capacity just like a new booking.
+        if (await IsSlotWindowFullAsync(updateDto.AppointmentDate, updateDto.StartTime, appointment.AppointmentID))
+        {
+            return Conflict(new
+            {
+                message = "This time slot has reached its maximum booking capacity."
+            });
         }
 
         var prisoner = await _context.prisoners
@@ -816,6 +874,41 @@ public class VisitAppointmentsController : ControllerBase
 
         if (approve)
         {
+            // Do not approve a visit whose time has already passed.
+            var nowPh = GetPhilippineTime();
+            var startPh = appointment.AppointmentDate.ToDateTime(appointment.StartTime);
+            if (startPh <= nowPh)
+            {
+                return BadRequest(new
+                {
+                    message = "This appointment's start time has already passed. Reject it or ask the visitor to rebook."
+                });
+            }
+
+            // The visitor or prisoner may have changed since the booking was made.
+            var visitorStillEligible = await _context.visitors
+                .AnyAsync(v =>
+                    v.VisitorID == appointment.VisitorID &&
+                    v.VerificationStatus == "Verified" &&
+                    v.User.IsActive == true);
+            if (!visitorStillEligible)
+            {
+                return BadRequest(new
+                {
+                    message = "The visitor is no longer verified or active, so this visit cannot be approved."
+                });
+            }
+
+            var prisonerStillActive = await _context.prisoners
+                .AnyAsync(p => p.PrisonerID == appointment.PrisonerID && p.Status == "Active");
+            if (!prisonerStillActive)
+            {
+                return BadRequest(new
+                {
+                    message = "The prisoner is no longer active, so this visit cannot be approved."
+                });
+            }
+
             var hasConflict = await HasScheduleConflict(
                 appointment.PrisonerID,
                 appointment.VisitorID,
@@ -910,6 +1003,16 @@ public class VisitAppointmentsController : ControllerBase
             return BadRequest(new
             {
                 message = "Visitor has already checked in."
+            });
+        }
+
+        // Check-in is only possible on the day of the visit (facility time, UTC+8).
+        var todayPh = DateOnly.FromDateTime(GetPhilippineTime());
+        if (appointment.AppointmentDate != todayPh)
+        {
+            return BadRequest(new
+            {
+                message = $"This visit is scheduled for {appointment.AppointmentDate:MMM dd, yyyy}. Visitors can only check in on the day of their visit."
             });
         }
 

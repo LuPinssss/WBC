@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import Icon from "./Icon";
 import InputField from "./InputField";
@@ -10,7 +9,6 @@ const INITIAL_VALUES = {
   lastName: "",
   email: "",
   phone: "",
-  relationshipToPrisoner: "",
   validIDType: "",
   validIDNumber: "",
   password: "",
@@ -94,8 +92,6 @@ export default function SignupForm({ onSwitchMode }) {
         lastName: values.lastName.trim(),
         email: values.email.trim(),
         contactNumber: values.phone.trim(),
-        relationshipToPrisoner:
-          values.relationshipToPrisoner.trim() || null,
         validIDType: values.validIDType.trim(),
         validIDNumber: values.validIDNumber.trim(),
         password: values.password,
@@ -165,21 +161,12 @@ export default function SignupForm({ onSwitchMode }) {
         <InputField
           icon="phone"
           type="tel"
-          className="compact"
+          className="compact full"
           name="phone"
           placeholder="Contact Number"
           value={values.phone}
           onChange={handleChange}
           autoComplete="tel"
-        />
-
-        <InputField
-          icon="user"
-          className="compact"
-          name="relationshipToPrisoner"
-          placeholder="Relationship to Prisoner (Optional)"
-          value={values.relationshipToPrisoner}
-          onChange={handleChange}
         />
 
         <InputField
@@ -246,3 +233,4 @@ export default function SignupForm({ onSwitchMode }) {
     </form>
   );
 }
+ 

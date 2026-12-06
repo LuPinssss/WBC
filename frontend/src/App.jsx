@@ -1,5 +1,5 @@
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import HeroPanel from "./components/HeroPanel";
 import AuthTabs from "./components/AuthTabs";
 import LoginForm from "./components/LoginForm";
@@ -17,6 +17,53 @@ const SuperAdminApp = lazy(() => import("./SuperAdminApp.jsx"));
 
 function normalizeRole(rawRole) {
   return String(rawRole || "").trim().toLowerCase();
+}
+
+// Where each role belongs once it is logged in.
+const PORTAL_HASH = {
+  administrator: "#/admin",
+  "super admin": "#/superadmin",
+};
+
+function readValidSession() {
+  const saved = getAuthSession();
+
+  if (!saved?.token) return null;
+
+  if (isTokenExpired(saved.token)) {
+    setAuthSession(null);
+    return null;
+  }
+
+  return saved;
+}
+
+/**
+ * Returns where a logged-in user should be sent when they land on a page
+ * that is not their portal (for example the login screen after pressing
+ * the browser Back button). Returns null when no redirect is needed.
+ */
+function getPortalRedirect(role, pathname, hash) {
+  const onEmployeePath = pathname.startsWith("/employee");
+
+  if (role === "personnel") {
+    return onEmployeePath ? null : { type: "page", url: "/employee/home" };
+  }
+
+  if (PORTAL_HASH[role]) {
+    // Admins may still open the /employee pages directly; leave those alone.
+    if (onEmployeePath) return null;
+
+    const target = PORTAL_HASH[role];
+    return hash === target ? null : { type: "hash", url: `/${target}` };
+  }
+
+  if (role === "visitor") {
+    // The visitor portal renders at "/" with no hash.
+    return !onEmployeePath && !hash ? null : { type: "hash", url: "/" };
+  }
+
+  return null;
 }
 
 function buildSession(userData, existingSession) {
@@ -66,10 +113,7 @@ export default function App() {
 
   const [hash, setHash] = useState(window.location.hash);
 
-  const [authUser, setAuthUser] = useState(() => {
-    const saved = getAuthSession();
-    return saved?.token ? saved : null;
-  });
+  const [authUser, setAuthUser] = useState(readValidSession);
 
   const [visitorUser, setVisitorUser] = useState(null);
 
@@ -85,7 +129,56 @@ export default function App() {
     };
   }, []);
 
+  // When the browser restores this page from its back/forward cache,
+  // re-read the session so a stale login screen is never shown.
+  useEffect(() => {
+    const onPageShow = (event) => {
+      if (event.persisted) {
+        setAuthUser(readValidSession());
+        setHash(window.location.hash);
+      }
+    };
+
+    window.addEventListener("pageshow", onPageShow);
+
+    return () => {
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, []);
+
   const role = normalizeRole(authUser?.role);
+
+  // Only redirect while the stored session is still the live one. If a
+  // portal cleared it (logout, 401, expiry) the user must see the login page.
+  const storedToken = getAuthSession()?.token;
+  const hasLiveSession =
+    Boolean(authUser?.token) &&
+    storedToken === authUser.token &&
+    !isTokenExpired(authUser.token);
+
+  const portalRedirect = hasLiveSession
+    ? getPortalRedirect(role, window.location.pathname, hash)
+    : null;
+
+  // Logged-in users never see the login screen: if Back (or a typed URL)
+  // lands them there, swap the current history entry for their portal.
+  // replace/replaceState keeps the login page out of the history stack.
+  const redirectType = portalRedirect?.type;
+  const redirectUrl = portalRedirect?.url;
+
+  useLayoutEffect(() => {
+    if (!redirectUrl) return;
+
+    if (redirectType === "page") {
+      window.location.replace(redirectUrl);
+      return;
+    }
+
+    window.history.replaceState(null, "", redirectUrl);
+    // replaceState does not fire "hashchange", so announce it ourselves;
+    // the hashchange listener above then updates `hash`.
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }, [redirectType, redirectUrl]);
 
   const isEmployeePath =
     window.location.pathname.startsWith("/employee");
@@ -154,10 +247,17 @@ export default function App() {
           setAuthSession(null);
           setAuthUser(null);
           setVisitorUser(null);
-          window.location.hash = "";
+          window.history.replaceState(null, "", "/");
+          setHash("");
         }}
       />
     );
+  }
+
+  // A logged-in user is being moved to their portal; render nothing
+  // instead of flashing the login screen.
+  if (portalRedirect) {
+    return null;
   }
 
   const handleAuthSuccess = (userData) => {
@@ -172,46 +272,24 @@ export default function App() {
     setAuthSession(session);
     setAuthUser(session);
 
+    // Every redirect below REPLACES the login entry in the browser history
+    // instead of adding a new one, so pressing Back after logging in does
+    // not return to the login screen.
     if (nextRole === "visitor") {
       setVisitorUser(session);
-
-      if (window.location.hash) {
-        window.location.hash = "";
-      }
-
-      if (window.location.pathname.startsWith("/employee")) {
-        window.history.replaceState({}, "", "/");
-      }
-
+      window.history.replaceState(null, "", "/");
+      setHash("");
       return;
     }
 
     if (nextRole === "personnel") {
-      if (window.location.hash) {
-        window.location.hash = "";
-      }
-
-      window.location.assign("/employee/home");
+      window.location.replace("/employee/home");
       return;
     }
 
-    if (nextRole === "administrator") {
-      if (window.location.pathname.startsWith("/employee")) {
-        window.history.replaceState({}, "", "/");
-      }
-
-      window.location.hash = "#/admin";
-      setHash("#/admin");
-      return;
-    }
-
-    if (nextRole === "super admin") {
-      if (window.location.pathname.startsWith("/employee")) {
-        window.history.replaceState({}, "", "/");
-      }
-
-      window.location.hash = "#/superadmin";
-      setHash("#/superadmin");
+    if (PORTAL_HASH[nextRole]) {
+      window.history.replaceState(null, "", `/${PORTAL_HASH[nextRole]}`);
+      setHash(PORTAL_HASH[nextRole]);
       return;
     }
 
@@ -254,3 +332,4 @@ export default function App() {
     </div>
   );
 }
+ 

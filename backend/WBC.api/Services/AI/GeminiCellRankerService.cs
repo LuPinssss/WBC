@@ -9,11 +9,22 @@ public sealed class GeminiCellRankerService
     private readonly HttpClient _http;
     private readonly IConfiguration _config;
 
-    public GeminiCellRankerService(HttpClient http, IConfiguration config)
+    private readonly ILogger<GeminiCellRankerService> _logger;
+
+    public const string DefaultModel = "gemini-3.5-flash-lite";
+
+    public GeminiCellRankerService(HttpClient http, IConfiguration config, ILogger<GeminiCellRankerService> logger)
     {
         _http = http;
         _config = config;
+        _logger = logger;
     }
+
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(_config["Gemini:ApiKey"]);
+
+    public string ModelName => string.IsNullOrWhiteSpace(_config["Gemini:Model"])
+        ? DefaultModel
+        : _config["Gemini:Model"]!.Trim();
 
     private static bool IsTransientStatus(HttpStatusCode code) =>
         code == HttpStatusCode.TooManyRequests ||
@@ -45,16 +56,16 @@ public sealed class GeminiCellRankerService
     {
         var apiKey = _config["Gemini:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey))
-            return (false, "Gemini:ApiKey not configured.", null);
+            return (false, "Gemini API key is not configured (Gemini:ApiKey), so the rule-based ranking was used.", null);
 
         if (eligibleCells.Count == 0)
             return (true, null, new List<RankedCellRecommendation>());
 
-        var model = string.IsNullOrWhiteSpace(_config["Gemini:Model"])
-            ? "gemini-3.5-flash-lite"
-            : _config["Gemini:Model"]!.Trim();
+        var model = ModelName;
 
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+        // The key travels in the x-goog-api-key header, never in the URL, so it cannot end up
+        // in HttpClient request logs, proxy logs or exception messages.
+        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
 
         var promptPayload = new
         {
@@ -133,7 +144,12 @@ public sealed class GeminiCellRankerService
             for (var attempt = 0; attempt <= maxRetries; attempt++)
             {
                 resp?.Dispose();
-                resp = await _http.PostAsJsonAsync(url, promptPayload, timeoutCts.Token);
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = JsonContent.Create(promptPayload)
+                };
+                request.Headers.Add("x-goog-api-key", apiKey.Trim());
+                resp = await _http.SendAsync(request, timeoutCts.Token);
 
                 if (resp.IsSuccessStatusCode || !IsTransientStatus(resp.StatusCode) || attempt == maxRetries)
                     break;
@@ -147,8 +163,10 @@ public sealed class GeminiCellRankerService
                 if (!resp.IsSuccessStatusCode)
                 {
                     var errBody = await resp.Content.ReadAsStringAsync(timeoutCts.Token);
-                    var snippet = errBody.Length > 180 ? errBody[..180] : errBody;
-                    return (false, $"Gemini HTTP {(int)resp.StatusCode}: {snippet}", null);
+                    var snippet = errBody.Length > 300 ? errBody[..300] : errBody;
+                    // Full detail goes to the server log only; the browser gets a short reason.
+                    _logger.LogWarning("Gemini returned HTTP {Status}: {Body}", (int)resp.StatusCode, snippet);
+                    return (false, DescribeHttpFailure(resp.StatusCode), null);
                 }
 
                 using var doc = await JsonDocument.ParseAsync(
@@ -202,9 +220,23 @@ public sealed class GeminiCellRankerService
                 return (true, null, hydrated.OrderByDescending(x => x.Score).ToList());
             }
         }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "Gemini did not answer within 10 seconds; rule-based ranking used.", null);
+        }
         catch (Exception ex)
         {
-            return (false, ex.Message, null);
+            _logger.LogWarning(ex, "Gemini ranking failed.");
+            return (false, "Gemini response could not be used; rule-based ranking used.", null);
         }
     }
+
+    private static string DescribeHttpFailure(HttpStatusCode code) => code switch
+    {
+        HttpStatusCode.BadRequest => "Gemini rejected the request (check Gemini:Model); rule-based ranking used.",
+        HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "Gemini API key was rejected; rule-based ranking used.",
+        HttpStatusCode.NotFound => "Gemini model not found (check Gemini:Model); rule-based ranking used.",
+        HttpStatusCode.TooManyRequests => "Gemini quota or rate limit reached; rule-based ranking used.",
+        _ => $"Gemini unavailable (HTTP {(int)code}); rule-based ranking used."
+    };
 }

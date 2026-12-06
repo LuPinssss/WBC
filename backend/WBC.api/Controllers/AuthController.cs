@@ -9,26 +9,15 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Caching.Memory;
 using WBC.api.Services;
+using WBC.api.Services.Email;
+using WBC.api.Services.Security;
 using WBC.api.Data;
 using WBC.api.Models.DTOs;
 using WBC.api.Models.DTOs.Auth;
 using WBC.api.Models.Entities;
 
 namespace WBC.api.Controllers;
-
-public class ForgotPasswordDto
-{
-    public string Email { get; set; } = string.Empty;
-}
-
-public class ResetPasswordDto
-{
-    public string Email { get; set; } = string.Empty;
-    public string Token { get; set; } = string.Empty;
-    public string NewPassword { get; set; } = string.Empty;
-}
 
 public class ChangePasswordDto
 {
@@ -44,8 +33,6 @@ public class UpdateMyProfileDto
     public string Email { get; set; } = string.Empty;
 }
 
-public sealed record PasswordResetEntry(int UserId, string Token);
-
 [ApiController]
 [Route("api/[controller]")]
 public class AuthController : ControllerBase
@@ -54,23 +41,34 @@ public class AuthController : ControllerBase
     private readonly IPasswordHasher<user> _passwordHasher;
     private readonly IConfiguration _configuration;
     private readonly IEncryptionService _encryptionService;
-    private readonly IMemoryCache _cache;
     private readonly AuditLogService _auditLogService;
+    private readonly IEmailSender _emailSender;
+    private readonly ILogger<AuthController> _logger;
+
+    // How long an emailed reset code stays valid, and how many wrong tries it survives.
+    private static readonly TimeSpan ResetCodeLifetime = TimeSpan.FromMinutes(15);
+    private const int MaxResetCodeAttempts = 5;
+
+    // Same answer whether or not the email exists, so accounts cannot be discovered.
+    private const string ForgotPasswordReply =
+        "If an active account matches that email, a reset code has been sent to it. The code is valid for 15 minutes.";
 
     public AuthController(
         WbcDbContext context,
         IPasswordHasher<user> passwordHasher,
         IConfiguration configuration,
         IEncryptionService encryptionService,
-        IMemoryCache cache,
-        AuditLogService auditLogService)
+        AuditLogService auditLogService,
+        IEmailSender emailSender,
+        ILogger<AuthController> logger)
     {
         _context = context;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
         _encryptionService = encryptionService;
-        _cache = cache;
         _auditLogService = auditLogService;
+        _emailSender = emailSender;
+        _logger = logger;
     }
 
     // REGISTER VISITOR
@@ -90,12 +88,9 @@ public class AuthController : ControllerBase
             });
         }
 
-        if (dto.Password.Length < 8)
+        if (!PasswordPolicy.IsStrong(dto.Password, out var registerPasswordError))
         {
-            return BadRequest(new
-            {
-                message = "Password must contain at least 8 characters."
-            });
+            return BadRequest(new { message = registerPasswordError });
         }
 
         var email = dto.Email.Trim().ToLowerInvariant();
@@ -437,9 +432,12 @@ public class AuthController : ControllerBase
     }
 
     // FORGOT PASSWORD
+    // Emails a one-time reset code. The code is never returned in the response; only its
+    // SHA-256 hash is stored (passwordresettokens), so it survives an API restart.
     [AllowAnonymous]
+    [EnableRateLimiting("PasswordResetPolicy")]
     [HttpPost("forgot-password")]
-    public async Task<IActionResult> ForgotPassword(ForgotPasswordDto dto)
+    public async Task<IActionResult> ForgotPassword(ForgotPasswordDto dto, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(dto.Email))
         {
@@ -448,38 +446,67 @@ public class AuthController : ControllerBase
 
         var email = dto.Email.Trim().ToLowerInvariant();
         var existingUser = await _context.users
-            .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.Email == email && u.IsActive == true);
+            .FirstOrDefaultAsync(u => u.Email == email && u.IsActive == true, ct);
 
         if (existingUser == null)
         {
-            return Ok(new
-            {
-                message = "If an active account matches that email, a password reset token has been generated."
-            });
+            return Ok(new { message = ForgotPasswordReply, expiresInMinutes = (int)ResetCodeLifetime.TotalMinutes });
         }
 
-        var rawToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-        var cacheKey = $"pwd_reset:{email}";
+        var now = DateTime.UtcNow;
 
-        _cache.Set(
-            cacheKey,
-            new PasswordResetEntry(existingUser.UserID, rawToken),
-            TimeSpan.FromMinutes(15)
-        );
-
-        return Ok(new
+        // Only the newest code works: close any earlier unused codes for this account.
+        var openCodes = await _context.passwordresettokens
+            .Where(t => t.UserID == existingUser.UserID && t.UsedAt == null && t.ExpiresAt > now)
+            .ToListAsync(ct);
+        foreach (var open in openCodes)
         {
-            message = "Reset token generated. Valid for 15 minutes.",
-            resetToken = rawToken,
-            expiresInMinutes = 15
+            open.UsedAt = now;
+        }
+
+        var code = PasswordResetCodes.NewCode();
+        _context.passwordresettokens.Add(new passwordresettoken
+        {
+            UserID = existingUser.UserID,
+            TokenHash = PasswordResetCodes.Hash(code),
+            CreatedAt = now,
+            ExpiresAt = now.Add(ResetCodeLifetime),
+            RequestedIP = HttpContext.Connection.RemoteIpAddress?.ToString()
         });
+        await _context.SaveChangesAsync(ct);
+
+        try
+        {
+            await _emailSender.SendAsync(
+                existingUser.Email,
+                "WBC password reset code",
+                $"Hello {existingUser.FirstName},\n\n" +
+                $"Your WBC password reset code is: {code}\n\n" +
+                $"Enter it on the Forgot Password screen within {(int)ResetCodeLifetime.TotalMinutes} minutes. " +
+                "If you did not ask for this, ignore this email; your password stays the same.\n",
+                ct);
+        }
+        catch (Exception ex)
+        {
+            // Do not reveal delivery problems to the caller (it would confirm the account exists).
+            _logger.LogError(ex, "Could not send the password reset email for user {UserID}.", existingUser.UserID);
+        }
+
+        await _auditLogService.LogAsync(
+            existingUser.UserID,
+            "PASSWORD_RESET_REQUESTED",
+            "User",
+            existingUser.UserID,
+            "Password reset code requested.");
+
+        return Ok(new { message = ForgotPasswordReply, expiresInMinutes = (int)ResetCodeLifetime.TotalMinutes });
     }
 
     // RESET PASSWORD
     [AllowAnonymous]
+    [EnableRateLimiting("PasswordResetPolicy")]
     [HttpPost("reset-password")]
-    public async Task<IActionResult> ResetPassword(ResetPasswordDto dto)
+    public async Task<IActionResult> ResetPassword(ResetPasswordDto dto, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(dto.Email) ||
             string.IsNullOrWhiteSpace(dto.Token) ||
@@ -487,47 +514,62 @@ public class AuthController : ControllerBase
         {
             return BadRequest(new
             {
-                message = "Email, reset token, and new password are required."
+                message = "Email, reset code, and new password are required."
             });
         }
 
-        if (dto.NewPassword.Length < 8)
+        if (!PasswordPolicy.IsStrong(dto.NewPassword, out var passwordError))
         {
-            return BadRequest(new
-            {
-                message = "New password must contain at least 8 characters."
-            });
+            return BadRequest(new { message = passwordError });
         }
 
+        const string invalidCodeMessage = "Invalid or expired password reset code.";
         var email = dto.Email.Trim().ToLowerInvariant();
-        var cacheKey = $"pwd_reset:{email}";
-
-        if (!_cache.TryGetValue(cacheKey, out PasswordResetEntry? entry) ||
-            entry is null ||
-            !string.Equals(entry.Token, dto.Token.Trim(), StringComparison.OrdinalIgnoreCase))
-        {
-            return BadRequest(new
-            {
-                message = "Invalid or expired password reset token."
-            });
-        }
-
-        var targetUserId = entry.UserId;
+        var now = DateTime.UtcNow;
 
         var account = await _context.users
-            .FirstOrDefaultAsync(u => u.UserID == targetUserId && u.IsActive == true);
+            .FirstOrDefaultAsync(u => u.Email == email && u.IsActive == true, ct);
 
         if (account == null)
         {
-            return NotFound(new { message = "Account not found." });
+            return BadRequest(new { message = invalidCodeMessage });
         }
 
+        var resetCode = await _context.passwordresettokens
+            .Where(t => t.UserID == account.UserID && t.UsedAt == null && t.ExpiresAt > now)
+            .OrderByDescending(t => t.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (resetCode == null)
+        {
+            return BadRequest(new { message = invalidCodeMessage });
+        }
+
+        if (!PasswordResetCodes.Matches(dto.Token, resetCode.TokenHash))
+        {
+            resetCode.FailedAttempts++;
+            if (resetCode.FailedAttempts >= MaxResetCodeAttempts)
+            {
+                // Too many wrong guesses: burn the code, the user must request a new one.
+                resetCode.UsedAt = now;
+            }
+            await _context.SaveChangesAsync(ct);
+            return BadRequest(new { message = invalidCodeMessage });
+        }
+
+        resetCode.UsedAt = now;
         account.PasswordHash = _passwordHasher.HashPassword(account, dto.NewPassword);
         account.FailedLoginAttempts = 0;
         account.LockoutEnd = null;
 
-        await _context.SaveChangesAsync();
-        _cache.Remove(cacheKey);
+        await _context.SaveChangesAsync(ct);
+
+        await _auditLogService.LogAsync(
+            account.UserID,
+            "PASSWORD_RESET",
+            "User",
+            account.UserID,
+            "Password reset with an emailed code.");
 
         return Ok(new
         {
@@ -721,7 +763,7 @@ public class AuthController : ControllerBase
             });
         }
 
-        if (!IsStrongPassword(dto.NewPassword, out var passwordError))
+        if (!PasswordPolicy.IsStrong(dto.NewPassword, out var passwordError))
         {
             return BadRequest(new { message = passwordError });
         }
@@ -782,27 +824,6 @@ public class AuthController : ControllerBase
         {
             message = "Password changed successfully."
         });
-    }
-
-    private static bool IsStrongPassword(string password, out string error)
-    {
-        if (string.IsNullOrEmpty(password) || password.Length < 8 || password.Length > 128)
-        {
-            error = "Password must contain between 8 and 128 characters.";
-            return false;
-        }
-
-        if (!password.Any(char.IsUpper) ||
-            !password.Any(char.IsLower) ||
-            !password.Any(char.IsDigit) ||
-            !password.Any(ch => !char.IsLetterOrDigit(ch)))
-        {
-            error = "Password must include uppercase, lowercase, a number, and a special character.";
-            return false;
-        }
-
-        error = string.Empty;
-        return true;
     }
 
     private static string? ExtractRejectionReason(string? description)

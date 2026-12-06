@@ -186,7 +186,11 @@ export default function SeparationManagement({
         await wbcApi.separationRestrictions.deactivate(toggleTarget._id);
         setNotice(`Deactivated separation restriction #${toggleTarget._id}.`);
       } else {
-        await wbcApi.separationRestrictions.reactivate(toggleTarget._id);
+        await wbcApi.separationRestrictions.reactivate({
+          prisonerID1: Number(toggleTarget._p1),
+          prisonerID2: Number(toggleTarget._p2),
+          reason: toggleTarget.reason || "Reactivated via Super Admin Console",
+        });
         setNotice(`Reactivated separation restriction #${toggleTarget._id}.`);
       }
       setToggleTarget(null);

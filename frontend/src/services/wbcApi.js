@@ -1,55 +1,43 @@
-// Accept either env name. The main login client (api/client.js) uses VITE_API_URL
-// with a trailing /api, so strip it here because every path below already starts with /api.
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ||
-  import.meta.env.VITE_API_URL ||
-  "http://localhost:5214"
-)
-  .replace(/\/+$/, "")
-  .replace(/\/api$/i, "");
-const TOKEN_STORAGE_KEY = "wbc_jwt_token";
-const USER_STORAGE_KEY = "wbc_auth_user";
-// Session written by the main login page (api/client.js -> setAuthSession).
-const MAIN_SESSION_KEY = "wbc_auth";
+// Super Admin console client (and shared helpers such as parseJwtPayload).
+// All HTTP work is done by api/http.js; this file keeps the wbcApi.* names the pages use.
+import {
+  ApiError,
+  CONSOLE_TOKEN_KEY,
+  CONSOLE_USER_KEY,
+  clearConsoleSession,
+  getApiBaseUrl,
+  httpRequest,
+  readMainSession,
+  writeMainSession,
+} from "../api/http";
 
-function readMainSessionToken() {
-  try {
-    return JSON.parse(localStorage.getItem(MAIN_SESSION_KEY) || "null")?.token || "";
-  } catch {
-    return "";
-  }
-}
+export { ApiError };
+
+const API_BASE_URL = getApiBaseUrl();
 
 export function getStoredToken() {
   return (
-    sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-    localStorage.getItem(TOKEN_STORAGE_KEY) ||
+    sessionStorage.getItem(CONSOLE_TOKEN_KEY) ||
+    localStorage.getItem(CONSOLE_TOKEN_KEY) ||
     // Reuse the token from the main portal sign-in so Super Admins are not asked to log in twice.
-    readMainSessionToken()
+    readMainSession()?.token ||
+    ""
   );
 }
 
-// Clears only this console's own keys (used before saving a new session from the fallback login gate).
-function clearOwnSession() {
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-  localStorage.removeItem(USER_STORAGE_KEY);
-  sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-  sessionStorage.removeItem(USER_STORAGE_KEY);
-}
-
 export function setStoredSession(token, user, remember = false) {
-  clearOwnSession();
+  clearConsoleSession();
   const storage = remember ? localStorage : sessionStorage;
-  storage.setItem(TOKEN_STORAGE_KEY, token);
+  storage.setItem(CONSOLE_TOKEN_KEY, token);
   if (user) {
-    storage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+    storage.setItem(CONSOLE_USER_KEY, JSON.stringify(user));
   }
 }
 
 // Full sign-out: also removes the main portal session so logout really logs out.
 export function clearStoredSession() {
-  clearOwnSession();
-  localStorage.removeItem(MAIN_SESSION_KEY);
+  clearConsoleSession();
+  writeMainSession(null);
 }
 
 /**
@@ -111,68 +99,53 @@ export function isTokenExpired(token) {
   return Date.now() >= parsed.exp * 1000 - 15000;
 }
 
-export class ApiError extends Error {
-  constructor(message, status, details = null) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.details = details;
-  }
-}
-
 const HEALTH_PATHS = ["/api/health", "/health", "/api/health/database"];
 let healthPath = null;
 
-async function request(path, options = {}) {
+async function send(path, options = {}) {
   const token = getStoredToken();
-  const headers = {
-    Accept: "application/json",
-    ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(options.headers || {}),
-  };
-
-  let response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers,
-    });
-  } catch (networkErr) {
-    throw new ApiError(
-      `Unable to reach WBC API at ${API_BASE_URL}. Ensure the ASP.NET Core backend is running.`,
-      0,
-      networkErr
-    );
+    return await httpRequest(path, { ...options, token: token || undefined });
+  } catch (err) {
+    if (err?.status === 401 && token) {
+      // Expired or revoked token: sign out everywhere (useSuperAdminAuth listens for wbc:unauthorized).
+      clearStoredSession();
+    }
+    throw err;
+  }
+}
+
+async function request(path, options = {}) {
+  const { data } = await send(path, options);
+  return data;
+}
+
+function toQuery(params = {}) {
+  return new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== "" && v !== "All")
+  ).toString();
+}
+
+// CellAssignments and SeparationRestrictions are paged on the server (50 rows by default).
+// Asking without a page used to return only the newest 50 rows, so Super Admin occupancy,
+// conflict counts and prisoner cell columns were wrong once the data grew. This walks every page.
+async function requestAllPages(path, params = {}, pageSize = 200) {
+  if (params.page !== undefined) {
+    const qs = toQuery(params);
+    return request(`${path}${qs ? `?${qs}` : ""}`);
   }
 
-  if (response.status === 401) {
-    clearStoredSession();
-    window.dispatchEvent(new CustomEvent("wbc:unauthorized"));
+  const maxPages = 500;
+  let all = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const qs = toQuery({ ...params, page, pageSize });
+    const { data, totalCount } = await send(`${path}?${qs}`);
+    const batch = unwrapList(data);
+    all = all.concat(batch);
+    if (batch.length < pageSize) break;
+    if (totalCount != null && all.length >= totalCount) break;
   }
-
-  const contentType = response.headers.get("content-type") || "";
-  const isJson = contentType.includes("application/json") || contentType.includes("application/problem+json");
-  const payload = isJson ? await response.json().catch(() => null) : await response.text().catch(() => "");
-
-  if (!response.ok) {
-    const validationMsg =
-      payload?.errors && typeof payload.errors === "object"
-        ? Object.values(payload.errors).flat().join(" ")
-        : null;
-    const message =
-      payload?.message ||
-      payload?.title ||
-      validationMsg ||
-      (response.status === 403
-        ? "Access denied: insufficient role permissions."
-        : response.status === 429
-        ? "Too many login attempts. Please wait 1 minute and try again."
-        : `Request failed with status ${response.status}`);
-    throw new ApiError(message, response.status, payload);
-  }
-
-  return payload;
+  return all;
 }
 
 /** Normalizes both flat arrays `[...]` and enveloped `{ data: [...], pagination: {...} }` responses */
@@ -266,9 +239,10 @@ export const wbcApi = {
         method: "PUT",
         body: JSON.stringify(data),
       }),
+    // The API marks the prisoner Inactive on DELETE (there is no PATCH .../deactivate route).
     deactivate: (id) =>
-      request(`/api/Prisoners/${id}/deactivate`, {
-        method: "PATCH",
+      request(`/api/Prisoners/${id}`, {
+        method: "DELETE",
       }),
   },
 
@@ -292,19 +266,15 @@ export const wbcApi = {
         body: JSON.stringify(data),
       }),
     deactivate: (id) =>
-      request(`/api/Cells/${id}/deactivate`, {
-        method: "PATCH",
+      request(`/api/Cells/${id}`, {
+        method: "DELETE",
       }),
   },
 
   // 6. CellAssignmentsController (/api/CellAssignments)
   cellAssignments: {
-    getAll: (params = {}) => {
-      const qs = new URLSearchParams(
-        Object.entries(params).filter(([, v]) => v !== undefined && v !== "" && v !== "All")
-      ).toString();
-      return request(`/api/CellAssignments${qs ? `?${qs}` : ""}`);
-    },
+    // params: { active, prisonerId, cellId } and optionally { page, pageSize } for one page only.
+    getAll: (params = {}) => requestAllPages("/api/CellAssignments", params),
     getById: (id) => request(`/api/CellAssignments/${id}`),
     create: (data) =>
       request("/api/CellAssignments", {
@@ -316,21 +286,35 @@ export const wbcApi = {
         method: "PUT",
         body: JSON.stringify(data),
       }),
-    release: (id, data = {}) =>
-      request(`/api/CellAssignments/${id}/release`, {
-        method: "PATCH",
+    // Release = DELETE /api/CellAssignments/{id}?reason=... (sets ReleasedAt; history is kept).
+    release: (id, data = {}) => {
+      const reason = data.reason ?? data.remarks ?? "";
+      return request(
+        `/api/CellAssignments/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`,
+        { method: "DELETE" }
+      );
+    },
+    transfer: (data) =>
+      request("/api/CellAssignments/transfer", {
+        method: "POST",
         body: JSON.stringify(data),
       }),
+    // AI cell recommendations (Gemini with rule-based fallback). Allowed for Super Admin.
+    recommendations: (prisonerId) =>
+      request(`/api/CellAssignments/recommendations?prisonerId=${encodeURIComponent(prisonerId)}`),
+    recordRecommendationOutcome: (data) =>
+      request("/api/CellAssignments/recommendations/outcome", {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
+    recommendationStatus: () => request("/api/CellAssignments/recommendations/status"),
+    recommendationHistory: (limit = 50) =>
+      request(`/api/CellAssignments/recommendations/history?limit=${encodeURIComponent(limit)}`),
   },
 
   // 7. SeparationRestrictionsController (/api/SeparationRestrictions)
   separationRestrictions: {
-    getAll: (params = {}) => {
-      const qs = new URLSearchParams(
-        Object.entries(params).filter(([, v]) => v !== undefined && v !== "" && v !== "All")
-      ).toString();
-      return request(`/api/SeparationRestrictions${qs ? `?${qs}` : ""}`);
-    },
+    getAll: (params = {}) => requestAllPages("/api/SeparationRestrictions", params),
     getById: (id) => request(`/api/SeparationRestrictions/${id}`),
     create: (data) =>
       request("/api/SeparationRestrictions", {
@@ -342,13 +326,16 @@ export const wbcApi = {
         method: "PUT",
         body: JSON.stringify(data),
       }),
-    deactivate: (id) =>
-      request(`/api/SeparationRestrictions/${id}/deactivate`, {
-        method: "PATCH",
-      }),
-    reactivate: (id) =>
-      request(`/api/SeparationRestrictions/${id}/reactivate`, {
-        method: "PATCH",
+    deactivate: (id, reason = "") =>
+      request(
+        `/api/SeparationRestrictions/${id}${reason ? `?reason=${encodeURIComponent(reason)}` : ""}`,
+        { method: "DELETE" }
+      ),
+    // The API reactivates an inactive restriction when the same prisoner pair is posted again.
+    reactivate: ({ prisonerID1, prisonerID2, reason }) =>
+      request("/api/SeparationRestrictions", {
+        method: "POST",
+        body: JSON.stringify({ prisonerID1, prisonerID2, reason }),
       }),
   },
 
@@ -445,7 +432,7 @@ export const wbcApi = {
     getById: (id) => request(`/api/AuditLogs/${id}`),
   },
 
-  // 13. WarehouseController (/api/warehouse) - read-only BI data from wbc_warehouse_restored
+  // 13. WarehouseController (/api/warehouse) - read-only BI data from db_warehouse
   warehouse: {
     // params: { from: "YYYY-MM-DD", to: "YYYY-MM-DD" } (both optional, inclusive)
     analytics: (params = {}) => {

@@ -1,13 +1,13 @@
 
-from sqlalchemy import text
+from db_names import SOURCE_DB, WAREHOUSE_DB, sql
 from etl_database import etl_engine
 
 
 # Only these predefined source tables are allowed.
 SOURCE_TABLES = {
-    "prisoners": "wbc_db.prisoners",
-    "cells": "wbc_db.cells",
-    "cellassignments": "wbc_db.cellassignments",
+    "prisoners": "{SRC}.prisoners",
+    "cells": "{SRC}.cells",
+    "cellassignments": "{SRC}.cellassignments",
 }
 
 
@@ -22,9 +22,9 @@ def run_incremental_load(connection, source_table, count_query, load_query):
         raise ValueError(f"Unsupported source table: {source_table}")
 
     # Get and lock this source table's watermark.
-    watermark_query = text("""
+    watermark_query = sql("""
         SELECT LastSuccessfulLoad
-        FROM wbc_warehouse_restored.ETLControl
+        FROM {WH}.ETLControl
         WHERE SourceTable = :source_table
         FOR UPDATE
     """)
@@ -51,7 +51,7 @@ def run_incremental_load(connection, source_table, count_query, load_query):
     connection.execute(load_query, parameters)
 
     # Find the newest modification timestamp in the source table.
-    max_updated_query = text(
+    max_updated_query = sql(
         f"SELECT MAX(UpdatedAt) FROM {SOURCE_TABLES[source_table]}"
     )
 
@@ -61,8 +61,8 @@ def run_incremental_load(connection, source_table, count_query, load_query):
 
     # Advance the watermark only after the load succeeds.
     if new_watermark is not None:
-        update_watermark_query = text("""
-            UPDATE wbc_warehouse_restored.ETLControl
+        update_watermark_query = sql("""
+            UPDATE {WH}.ETLControl
             SET LastSuccessfulLoad = :new_watermark
             WHERE SourceTable = :source_table
         """)
@@ -86,15 +86,15 @@ def run_incremental_load(connection, source_table, count_query, load_query):
 
 
 def load_dim_prisoner(connection):
-    count_query = text("""
+    count_query = sql("""
         SELECT COUNT(*)
-        FROM wbc_db.prisoners
+        FROM {SRC}.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
-    load_query = text("""
-        INSERT INTO wbc_warehouse_restored.DimPrisoner (
+    load_query = sql("""
+        INSERT INTO {WH}.DimPrisoner (
             SourcePrisonerID,
             Gender,
             LegalStatus,
@@ -111,7 +111,7 @@ def load_dim_prisoner(connection):
             SecurityClassification,
             Status,
             AdmissionDate
-        FROM wbc_db.prisoners
+        FROM {SRC}.prisoners
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -133,15 +133,15 @@ def load_dim_prisoner(connection):
 
 
 def load_dim_cell(connection):
-    count_query = text("""
+    count_query = sql("""
         SELECT COUNT(*)
-        FROM wbc_db.cells
+        FROM {SRC}.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
-    load_query = text("""
-        INSERT INTO wbc_warehouse_restored.DimCell (
+    load_query = sql("""
+        INSERT INTO {WH}.DimCell (
             SourceCellID,
             CellNumber,
             Capacity,
@@ -156,7 +156,7 @@ def load_dim_cell(connection):
             SecurityLevel,
             CellType,
             Status
-        FROM wbc_db.cells
+        FROM {SRC}.cells
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
 
@@ -182,8 +182,8 @@ def load_dim_date(connection):
     This operation is intentionally a full scan.
     """
 
-    query = text("""
-        INSERT INTO wbc_warehouse_restored.DimDate (
+    query = sql("""
+        INSERT INTO {WH}.DimDate (
             DateKey,
             DateValue,
             Year,
@@ -206,12 +206,12 @@ def load_dim_date(connection):
             DAYNAME(event_dates.EventDate)
         FROM (
             SELECT DATE(AssignedAt) AS EventDate
-            FROM wbc_db.cellassignments
+            FROM {SRC}.cellassignments
 
             UNION
 
             SELECT DATE(ReleasedAt) AS EventDate
-            FROM wbc_db.cellassignments
+            FROM {SRC}.cellassignments
             WHERE ReleasedAt IS NOT NULL
         ) AS event_dates
 
@@ -224,15 +224,15 @@ def load_dim_date(connection):
 
 
 def load_fact_cell_assignment(connection):
-    count_query = text("""
+    count_query = sql("""
         SELECT COUNT(*)
-        FROM wbc_db.cellassignments
+        FROM {SRC}.cellassignments
         WHERE :watermark IS NULL
            OR UpdatedAt >= :watermark
     """)
 
-    load_query = text("""
-        INSERT INTO wbc_warehouse_restored.FactCellAssignment (
+    load_query = sql("""
+        INSERT INTO {WH}.FactCellAssignment (
             SourceAssignmentID,
             AssignedDateKey,
             ReleasedDateKey,
@@ -264,18 +264,18 @@ def load_fact_cell_assignment(connection):
                 )
                 ELSE NULL
             END
-        FROM wbc_db.cellassignments ca
+        FROM {SRC}.cellassignments ca
 
-        INNER JOIN wbc_warehouse_restored.DimPrisoner dp
+        INNER JOIN {WH}.DimPrisoner dp
             ON dp.SourcePrisonerID = ca.PrisonerID
 
-        INNER JOIN wbc_warehouse_restored.DimCell dc
+        INNER JOIN {WH}.DimCell dc
             ON dc.SourceCellID = ca.CellID
 
-        INNER JOIN wbc_warehouse_restored.DimDate assignedDate
+        INNER JOIN {WH}.DimDate assignedDate
             ON assignedDate.DateValue = DATE(ca.AssignedAt)
 
-        LEFT JOIN wbc_warehouse_restored.DimDate releasedDate
+        LEFT JOIN {WH}.DimDate releasedDate
             ON releasedDate.DateValue = DATE(ca.ReleasedAt)
 
         WHERE :watermark IS NULL
@@ -301,13 +301,13 @@ def load_fact_cell_assignment(connection):
 
 
 def verify_dimensions(connection):
-    query = text("""
+    query = sql("""
         SELECT
-            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimPrisoner)
+            (SELECT COUNT(*) FROM {WH}.DimPrisoner)
                 AS TotalPrisoners,
-            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimCell)
+            (SELECT COUNT(*) FROM {WH}.DimCell)
                 AS TotalCells,
-            (SELECT COUNT(*) FROM wbc_warehouse_restored.DimDate)
+            (SELECT COUNT(*) FROM {WH}.DimDate)
                 AS TotalDates
     """)
 
@@ -315,7 +315,7 @@ def verify_dimensions(connection):
 
 
 def verify_fact(connection):
-    query = text("""
+    query = sql("""
         SELECT
             COUNT(*) AS TotalAssignments,
             SUM(
@@ -326,16 +326,16 @@ def verify_fact(connection):
                 CASE WHEN ReleasedAt IS NOT NULL
                 THEN 1 ELSE 0 END
             ) AS ReleasedAssignments
-        FROM wbc_warehouse_restored.FactCellAssignment
+        FROM {WH}.FactCellAssignment
     """)
 
     return connection.execute(query).mappings().one()
 
 
 def verify_watermarks(connection):
-    query = text("""
+    query = sql("""
         SELECT SourceTable, LastSuccessfulLoad
-        FROM wbc_warehouse_restored.ETLControl
+        FROM {WH}.ETLControl
         ORDER BY SourceTable
     """)
 

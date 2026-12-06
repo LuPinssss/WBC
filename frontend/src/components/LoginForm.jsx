@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import Icon from "./Icon";
 import InputField from "./InputField";
 import FormMessage from "./FormMessage";
-import { validateLogin } from "../utils/validation";
+import { passwordStrengthError, validateLogin } from "../utils/validation";
 import { apiRequest, setAuthSession } from "../api/client";
 
 const REMEMBER_KEY = "wbc_remembered_login";
@@ -239,23 +239,21 @@ export default function LoginForm({
 
       setForgotEmail(targetEmail);
       setTokenRequested(true);
+      setResetToken("");
 
-      if (data?.resetToken) {
-        setResetToken(data.resetToken);
-      }
-
+      // The code is emailed; the API never returns it.
       setForgotStatus({
         type: "ok",
         text:
           data?.message ||
-          "Reset token generated. Enter your new password below.",
+          "If an active account matches that email, a reset code has been sent to it.",
       });
     } catch (err) {
       setForgotStatus({
         type: "err",
         text:
           err?.message ||
-          "Could not request reset token.",
+          "Could not request a reset code.",
       });
     } finally {
       setForgotLoading(false);
@@ -270,16 +268,17 @@ export default function LoginForm({
       forgotEmail || values.username
     ).trim();
 
-    if (
-      !targetEmail ||
-      !resetToken.trim() ||
-      newPassword.length < 8
-    ) {
+    if (!targetEmail || !resetToken.trim()) {
       setForgotStatus({
         type: "err",
-        text:
-          "Provide your email, reset token, and a new password (at least 8 characters).",
+        text: "Enter your email and the reset code from the email we sent you.",
       });
+      return;
+    }
+
+    const passwordError = passwordStrengthError(newPassword);
+    if (passwordError) {
+      setForgotStatus({ type: "err", text: passwordError });
       return;
     }
 
@@ -337,7 +336,9 @@ export default function LoginForm({
         </h3>
 
         <p className="sub">
-          Request a reset token and set a new password for your account
+          {tokenRequested
+            ? "Check your email for the reset code, then choose a new password"
+            : "We will email you a one-time reset code"}
         </p>
 
         <FormMessage message={forgotStatus} />
@@ -366,7 +367,8 @@ export default function LoginForm({
               <InputField
                 icon="lock"
                 name="resetToken"
-                placeholder="Reset Token"
+                placeholder="Reset Code (from your email)"
+                autoComplete="one-time-code"
                 value={resetToken}
                 onChange={(e) =>
                   setResetToken(e.target.value)
@@ -377,7 +379,7 @@ export default function LoginForm({
                 icon="lock"
                 type="password"
                 name="newPassword"
-                placeholder="New Password (min 8 chars)"
+                placeholder="New Password (8+ chars, Aa, 1, !)"
                 value={newPassword}
                 onChange={(e) =>
                   setNewPassword(e.target.value)
@@ -396,7 +398,7 @@ export default function LoginForm({
               ? "Processing..."
               : tokenRequested
                 ? "Reset Password"
-                : "Send Reset Token"}
+                : "Email Me a Reset Code"}
           </button>
 
           <div
@@ -416,7 +418,7 @@ export default function LoginForm({
                   setForgotStatus(null);
                 }}
               >
-                Request New Token
+                Send a New Code
               </button>
             )}
 

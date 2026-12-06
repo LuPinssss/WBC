@@ -211,8 +211,9 @@ public class VisitorsController : ControllerBase
                 });
             }
 
-            var pendingProfileUpdates = await BuildProfileUpdateRequestListAsync(visitor.VisitorID, "Pending");
-            if (pendingProfileUpdates.Count > 0)
+            var hasPendingProfileUpdate = await _context.visitorprofileupdaterequests
+                .AnyAsync(r => r.VisitorID == visitor.VisitorID && r.Status == "Pending");
+            if (hasPendingProfileUpdate)
             {
                 return Conflict(new
                 {
@@ -594,19 +595,32 @@ public class VisitorsController : ControllerBase
 
     private async Task<DateTime?> GetLatestVisitorChangeAtUtcAsync(int visitorId, int? visitorUserId)
     {
-        var latestCreated = await _context.auditlogs
+        var latestRequest = await _context.visitorprofileupdaterequests
             .AsNoTracking()
-            .Where(a => a.EntityName == "Visitor" &&
-                        a.EntityID == visitorId &&
-                        (a.Action == "PROFILE_UPDATE_REQUEST" ||
-                         (visitorUserId != null && a.Action == "UPDATE" && a.UserID == visitorUserId.Value)))
-            .OrderByDescending(a => a.CreatedAt)
-            .ThenByDescending(a => a.AuditLogID)
-            .Select(a => (DateTime?)a.CreatedAt)
+            .Where(r => r.VisitorID == visitorId)
+            .OrderByDescending(r => r.SubmittedAt)
+            .Select(r => (DateTime?)r.SubmittedAt)
             .FirstOrDefaultAsync();
 
-        return latestCreated.HasValue
-            ? DateTime.SpecifyKind(latestCreated.Value, DateTimeKind.Utc)
+        // Direct self-edits (allowed while the visitor is still unverified) also count toward the weekly limit.
+        DateTime? latestSelfEdit = null;
+        if (visitorUserId != null)
+        {
+            latestSelfEdit = await _context.auditlogs
+                .AsNoTracking()
+                .Where(a => a.EntityName == "Visitor" &&
+                            a.EntityID == visitorId &&
+                            a.Action == "UPDATE" &&
+                            a.UserID == visitorUserId.Value)
+                .OrderByDescending(a => a.CreatedAt)
+                .Select(a => (DateTime?)a.CreatedAt)
+                .FirstOrDefaultAsync();
+        }
+
+        var latest = latestRequest > latestSelfEdit || latestSelfEdit == null ? latestRequest : latestSelfEdit;
+
+        return latest.HasValue
+            ? DateTime.SpecifyKind(latest.Value, DateTimeKind.Utc)
             : null;
     }
 
@@ -691,158 +705,123 @@ public class VisitorsController : ControllerBase
         return diffs;
     }
 
-    private static ProfileSnapshot? ParseProfileSnapshot(JsonElement root, string propertyName)
+    // Snapshots are stored as JSON objects (camelCase) in visitorprofileupdaterequests.
+    private static ProfileSnapshot? ParseProfileSnapshot(string? json)
     {
-        if (!root.TryGetProperty(propertyName, out var el) || el.ValueKind != JsonValueKind.Object)
-            return null;
-
-        string ReadStr(string prop)
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
         {
-            if (el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String)
-                return v.GetString()?.Trim() ?? string.Empty;
-            // Support PascalCase fallback
-            var pascal = char.ToUpperInvariant(prop[0]) + prop[1..];
-            if (el.TryGetProperty(pascal, out var pv) && pv.ValueKind == JsonValueKind.String)
-                return pv.GetString()?.Trim() ?? string.Empty;
-            return string.Empty;
-        }
+            using var doc = JsonDocument.Parse(json);
+            var el = doc.RootElement;
+            if (el.ValueKind != JsonValueKind.Object) return null;
 
-        return new ProfileSnapshot(
-            ReadStr("firstName"),
-            ReadStr("lastName"),
-            ReadStr("email"),
-            ReadStr("contactNumber"),
-            ReadStr("relationshipToPrisoner"),
-            ReadStr("validIDType"),
-            ReadStr("validIDNumberMasked")
-        );
+            string ReadStr(string prop)
+            {
+                if (el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String)
+                    return v.GetString()?.Trim() ?? string.Empty;
+                // Support PascalCase fallback
+                var pascal = char.ToUpperInvariant(prop[0]) + prop[1..];
+                if (el.TryGetProperty(pascal, out var pv) && pv.ValueKind == JsonValueKind.String)
+                    return pv.GetString()?.Trim() ?? string.Empty;
+                return string.Empty;
+            }
+
+            return new ProfileSnapshot(
+                ReadStr("firstName"),
+                ReadStr("lastName"),
+                ReadStr("email"),
+                ReadStr("contactNumber"),
+                ReadStr("relationshipToPrisoner"),
+                ReadStr("validIDType"),
+                ReadStr("validIDNumberMasked")
+            );
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string SerializeSnapshot(ProfileSnapshot snap) =>
+        JsonSerializer.Serialize(new
+        {
+            firstName = snap.FirstName,
+            lastName = snap.LastName,
+            email = snap.Email,
+            contactNumber = snap.ContactNumber,
+            relationshipToPrisoner = snap.RelationshipToPrisoner,
+            validIDType = snap.ValidIDType,
+            validIDNumberMasked = snap.ValidIDNumberMasked
+        });
+
+    private static string NormalizeRequestStatus(string? status)
+    {
+        var v = (status ?? string.Empty).Trim();
+        if (v.Equals("Approved", StringComparison.OrdinalIgnoreCase)) return "Approved";
+        if (v.Equals("Rejected", StringComparison.OrdinalIgnoreCase)) return "Rejected";
+        if (v.Equals("Pending", StringComparison.OrdinalIgnoreCase)) return "Pending";
+        return string.Empty; // "All" or anything else: no filter
     }
 
     private async Task<List<object>> BuildProfileUpdateRequestListAsync(int? filterVisitorId = null, string? filterStatus = null)
     {
-        var query = _context.auditlogs
+        var query = _context.visitorprofileupdaterequests
             .AsNoTracking()
-            .Include(a => a.User)
-            .Where(a => a.EntityName == "Visitor" &&
-                        a.EntityID != null &&
-                        (a.Action == "PROFILE_UPDATE_REQUEST" ||
-                         a.Action == "PROFILE_UPDATE_APPROVED" ||
-                         a.Action == "PROFILE_UPDATE_REJECTED"));
+            .Include(r => r.Visitor).ThenInclude(v => v.User)
+            .Include(r => r.ReviewedByUser)
+            .AsQueryable();
 
         if (filterVisitorId.HasValue)
         {
-            query = query.Where(a => a.EntityID == filterVisitorId.Value);
+            query = query.Where(r => r.VisitorID == filterVisitorId.Value);
         }
 
-        var logs = await query
-            .OrderByDescending(a => a.CreatedAt)
-            .ThenByDescending(a => a.AuditLogID)
+        var status = NormalizeRequestStatus(filterStatus);
+        if (status.Length > 0)
+        {
+            query = query.Where(r => r.Status == status);
+        }
+
+        var rows = await query
+            .OrderByDescending(r => r.SubmittedAt)
+            .ThenByDescending(r => r.RequestID)
             .ToListAsync();
 
-        var decisionsByRequestId = new Dictionary<int, (string Status, string? Reason, string? ReviewedBy, DateTime ReviewedAt)>();
-
-        foreach (var log in logs)
-        {
-            if (log.Action != "PROFILE_UPDATE_APPROVED" && log.Action != "PROFILE_UPDATE_REJECTED")
-                continue;
-            if (string.IsNullOrWhiteSpace(log.Description))
-                continue;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(log.Description);
-                if (!doc.RootElement.TryGetProperty("requestId", out var reqIdEl) ||
-                    !reqIdEl.TryGetInt32(out var reqId))
-                    continue;
-
-                if (decisionsByRequestId.ContainsKey(reqId))
-                    continue;
-
-                var status = log.Action == "PROFILE_UPDATE_APPROVED" ? "Approved" : "Rejected";
-                string? reason = null;
-                if (doc.RootElement.TryGetProperty("reason", out var reasonEl) && reasonEl.ValueKind == JsonValueKind.String)
-                {
-                    reason = reasonEl.GetString();
-                }
-                var reviewer = log.User != null
-                    ? $"{log.User.FirstName} {log.User.LastName}".Trim()
-                    : (log.UserID.HasValue ? $"Staff #{log.UserID}" : "Staff");
-
-                decisionsByRequestId[reqId] = (status, reason, reviewer, log.CreatedAt);
-            }
-            catch
-            {
-                // Skip malformed entries safely
-            }
-        }
-
-        var visitorIds = logs.Where(l => l.Action == "PROFILE_UPDATE_REQUEST" && l.EntityID.HasValue)
-            .Select(l => l.EntityID!.Value)
-            .Distinct()
-            .ToList();
-
-        var visitorsById = await _context.visitors
-            .AsNoTracking()
-            .Include(v => v.User)
-            .Where(v => visitorIds.Contains(v.VisitorID))
-            .ToDictionaryAsync(v => v.VisitorID);
-
         var items = new List<object>();
-
-        foreach (var log in logs)
+        foreach (var r in rows)
         {
-            if (log.Action != "PROFILE_UPDATE_REQUEST" || string.IsNullOrWhiteSpace(log.Description))
+            var oldSnap = ParseProfileSnapshot(r.OldValuesJson);
+            var newSnap = ParseProfileSnapshot(r.NewValuesJson);
+            if (oldSnap == null || newSnap == null)
                 continue;
 
-            try
+            var visitorRow = r.Visitor;
+            var visitorName = visitorRow != null
+                ? $"{visitorRow.FirstName} {visitorRow.LastName}".Trim()
+                : $"{oldSnap.FirstName} {oldSnap.LastName}".Trim();
+            var reviewer = r.ReviewedByUser != null
+                ? $"{r.ReviewedByUser.FirstName} {r.ReviewedByUser.LastName}".Trim()
+                : (r.ReviewedByUserID.HasValue ? $"Staff #{r.ReviewedByUserID}" : null);
+
+            items.Add(new
             {
-                using var doc = JsonDocument.Parse(log.Description);
-                var oldSnap = ParseProfileSnapshot(doc.RootElement, "oldValues");
-                var newSnap = ParseProfileSnapshot(doc.RootElement, "newValues");
-                if (oldSnap == null || newSnap == null)
-                    continue;
-
-                var hasDecision = decisionsByRequestId.TryGetValue(log.AuditLogID, out var decision);
-                var status = hasDecision ? decision.Status : "Pending";
-
-                if (!string.IsNullOrWhiteSpace(filterStatus) &&
-                    !string.Equals(filterStatus, "All", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(status, filterStatus, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var visitorId = log.EntityID!.Value;
-                visitorsById.TryGetValue(visitorId, out var visitorRow);
-                var visitorName = visitorRow != null
-                    ? $"{visitorRow.FirstName} {visitorRow.LastName}".Trim()
-                    : $"{oldSnap.FirstName} {oldSnap.LastName}".Trim();
-
-                var diffs = ComputeProfileDiffs(oldSnap, newSnap);
-
-                items.Add(new
-                {
-                    requestId = log.AuditLogID,
-                    visitorID = visitorId,
-                    userID = visitorRow?.UserID ?? log.UserID,
-                    visitorName,
-                    currentEmail = visitorRow?.User?.Email ?? oldSnap.Email,
-                    verificationStatus = visitorRow?.VerificationStatus ?? "Verified",
-                    isActive = visitorRow?.User?.IsActive ?? true,
-                    status,
-                    submittedAt = log.CreatedAt,
-                    reviewedAt = hasDecision ? (DateTime?)decision.ReviewedAt : null,
-                    reviewedByName = hasDecision ? decision.ReviewedBy : null,
-                    rejectionReason = hasDecision ? decision.Reason : null,
-                    oldValues = oldSnap,
-                    newValues = newSnap,
-                    changedFields = diffs
-                });
-            }
-            catch
-            {
-                // Skip malformed request entries safely
-            }
+                requestId = r.RequestID,
+                visitorID = r.VisitorID,
+                userID = visitorRow?.UserID ?? r.RequestedByUserID,
+                visitorName,
+                currentEmail = visitorRow?.User?.Email ?? oldSnap.Email,
+                verificationStatus = visitorRow?.VerificationStatus ?? "Verified",
+                isActive = visitorRow?.User?.IsActive ?? true,
+                status = r.Status,
+                idChanged = r.IdChanged,
+                submittedAt = DateTime.SpecifyKind(r.SubmittedAt, DateTimeKind.Utc),
+                reviewedAt = r.ReviewedAt.HasValue ? DateTime.SpecifyKind(r.ReviewedAt.Value, DateTimeKind.Utc) : (DateTime?)null,
+                reviewedByName = r.Status == "Pending" ? null : reviewer,
+                rejectionReason = r.Status == "Rejected" ? r.ReviewReason : null,
+                oldValues = oldSnap,
+                newValues = newSnap,
+                changedFields = ComputeProfileDiffs(oldSnap, newSnap)
+            });
         }
 
         return items;
@@ -882,6 +861,15 @@ public class VisitorsController : ControllerBase
             });
         }
 
+        // Same limits as the database columns, so an approval can never fail on save.
+        if (firstName.Length > 100 || lastName.Length > 100 || email.Length > 150 || relationship.Length > 50)
+        {
+            return BadRequest(new
+            {
+                message = "Names are limited to 100 characters, email to 150 and relationship to 50."
+            });
+        }
+
         if (contactNumber.Length < 7 || contactNumber.Length > 20)
         {
             return BadRequest(new
@@ -890,7 +878,7 @@ public class VisitorsController : ControllerBase
             });
         }
 
-        if (!email.Contains('@') || !email.Contains('.'))
+        if (!new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(email) || !email.Contains('.'))
         {
             return BadRequest(new { message = "Please enter a valid email address." });
         }
@@ -910,8 +898,9 @@ public class VisitorsController : ControllerBase
         if (linkedUser == null || linkedUser.IsActive != true)
             return Forbid();
 
-        var existingRequests = await BuildProfileUpdateRequestListAsync(visitor.VisitorID, "Pending");
-        if (existingRequests.Count > 0)
+        var hasPending = await _context.visitorprofileupdaterequests
+            .AnyAsync(r => r.VisitorID == visitor.VisitorID && r.Status == "Pending");
+        if (hasPending)
         {
             var lastSubmittedAt = await GetLatestVisitorChangeAtUtcAsync(visitor.VisitorID, linkedUser.UserID);
             var nextAllowed = (lastSubmittedAt ?? DateTime.UtcNow).Add(VisitorChangeCooldown);
@@ -1035,50 +1024,39 @@ public class VisitorsController : ControllerBase
         {
             // Changing ID type/number requires re-verification, so status becomes Pending right away.
             visitor.VerificationStatus = "Pending";
-            await _context.SaveChangesAsync();
         }
 
-        var requestPayload = JsonSerializer.Serialize(new
+        var request = new visitorprofileupdaterequest
         {
-            status = "Pending",
-            visitorID = visitor.VisitorID,
-            userID = linkedUser.UserID,
-            idChanged,
-            previousVerificationStatus,
-            encryptedValidIDNumber = encryptedNewId,
-            oldValues = new
-            {
-                firstName = oldSnap.FirstName,
-                lastName = oldSnap.LastName,
-                email = oldSnap.Email,
-                contactNumber = oldSnap.ContactNumber,
-                relationshipToPrisoner = oldSnap.RelationshipToPrisoner,
-                validIDType = oldSnap.ValidIDType,
-                validIDNumberMasked = oldSnap.ValidIDNumberMasked
-            },
-            newValues = new
-            {
-                firstName = newSnap.FirstName,
-                lastName = newSnap.LastName,
-                email = newSnap.Email,
-                contactNumber = newSnap.ContactNumber,
-                relationshipToPrisoner = newSnap.RelationshipToPrisoner,
-                validIDType = newSnap.ValidIDType,
-                validIDNumberMasked = newSnap.ValidIDNumberMasked
-            }
-        });
+            VisitorID = visitor.VisitorID,
+            RequestedByUserID = linkedUser.UserID,
+            Status = "Pending",
+            OldValuesJson = SerializeSnapshot(oldSnap),
+            NewValuesJson = SerializeSnapshot(newSnap),
+            IdChanged = idChanged,
+            EncryptedValidIDNumber = encryptedNewId,
+            PreviousVerificationStatus = previousVerificationStatus,
+            SubmittedAt = DateTime.UtcNow
+        };
+        _context.visitorprofileupdaterequests.Add(request);
+        await _context.SaveChangesAsync();
 
+        // The audit log records that a request was made and what changed (no encrypted ID).
         await _auditLogService.LogAsync(
             currentUserID.Value,
             "PROFILE_UPDATE_REQUEST",
             "Visitor",
             visitor.VisitorID,
-            requestPayload
+            JsonSerializer.Serialize(new
+            {
+                requestId = request.RequestID,
+                idChanged,
+                changedFields = diffs.Select(d => d.Label)
+            })
         );
 
         await transaction.CommitAsync();
 
-        var submittedAtUtc = DateTime.UtcNow;
         var updatedList = await BuildProfileUpdateRequestListAsync(visitor.VisitorID, "Pending");
         return Ok(new
         {
@@ -1086,7 +1064,7 @@ public class VisitorsController : ControllerBase
                 ? "Profile and ID update submitted for staff review. Your verification status is now Pending, and you can make changes again next week."
                 : "Profile update submitted for staff approval. Your approved profile remains unchanged until reviewed, and you can make changes again next week.",
             verificationStatus = visitor.VerificationStatus,
-            cooldown = BuildCooldownInfo(submittedAtUtc),
+            cooldown = BuildCooldownInfo(request.SubmittedAt),
             request = updatedList.FirstOrDefault()
         });
     }
@@ -1147,25 +1125,43 @@ public class VisitorsController : ControllerBase
             });
         }
 
+        if (cleanReason.Length > 500)
+        {
+            return BadRequest(new { message = "The reason cannot exceed 500 characters." });
+        }
+
         await using var transaction = await _context.Database.BeginTransactionAsync();
 
-        var requestLog = await _context.auditlogs
-            .FromSqlInterpolated($"SELECT * FROM auditlogs WHERE AuditLogID = {requestId} FOR UPDATE")
+        var request = await _context.visitorprofileupdaterequests
+            .FromSqlInterpolated($"SELECT * FROM visitorprofileupdaterequests WHERE RequestID = {requestId} FOR UPDATE")
             .FirstOrDefaultAsync();
 
-        if (requestLog == null ||
-            requestLog.EntityName != "Visitor" ||
-            requestLog.Action != "PROFILE_UPDATE_REQUEST" ||
-            requestLog.EntityID == null ||
-            string.IsNullOrWhiteSpace(requestLog.Description))
+        if (request == null)
         {
             return NotFound(new { message = "Profile update request not found." });
         }
 
-        var visitorId = requestLog.EntityID.Value;
+        if (!string.Equals(request.Status, "Pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return Conflict(new
+            {
+                message = "This profile update request has already been reviewed."
+            });
+        }
+
+        // A new ID number means re-verifying identity, which only Administrators and
+        // Super Admins may do (the same rule as PUT api/Visitors/{id}/verification).
+        if (approve && request.IdChanged &&
+            !(User.IsInRole("Super Admin") || User.IsInRole("Administrator")))
+        {
+            return StatusCode(403, new
+            {
+                message = "This request changes the visitor's ID. Only an Administrator or Super Admin can approve it."
+            });
+        }
 
         var visitor = await _context.visitors
-            .FromSqlInterpolated($"SELECT * FROM visitors WHERE VisitorID = {visitorId} FOR UPDATE")
+            .FromSqlInterpolated($"SELECT * FROM visitors WHERE VisitorID = {request.VisitorID} FOR UPDATE")
             .FirstOrDefaultAsync();
 
         if (visitor == null)
@@ -1186,67 +1182,8 @@ public class VisitorsController : ControllerBase
             });
         }
 
-        // Check if already decided.
-        var existingDecisions = await _context.auditlogs
-            .AsNoTracking()
-            .Where(a => a.EntityName == "Visitor" &&
-                        a.EntityID == visitorId &&
-                        (a.Action == "PROFILE_UPDATE_APPROVED" || a.Action == "PROFILE_UPDATE_REJECTED"))
-            .Select(a => a.Description)
-            .ToListAsync();
-
-        foreach (var desc in existingDecisions)
-        {
-            if (string.IsNullOrWhiteSpace(desc)) continue;
-            try
-            {
-                using var dDoc = JsonDocument.Parse(desc);
-                if (dDoc.RootElement.TryGetProperty("requestId", out var rEl) &&
-                    rEl.TryGetInt32(out var decidedReqId) &&
-                    decidedReqId == requestId)
-                {
-                    return Conflict(new
-                    {
-                        message = "This profile update request has already been reviewed."
-                    });
-                }
-            }
-            catch
-            {
-                // Ignore malformed entries
-            }
-        }
-
-        ProfileSnapshot? oldSnap;
-        ProfileSnapshot? newSnap;
-        bool idChanged = false;
-        string? encryptedValidIDNumber = null;
-        string? previousVerificationStatus = null;
-        try
-        {
-            using var reqDoc = JsonDocument.Parse(requestLog.Description);
-            oldSnap = ParseProfileSnapshot(reqDoc.RootElement, "oldValues");
-            newSnap = ParseProfileSnapshot(reqDoc.RootElement, "newValues");
-            if (reqDoc.RootElement.TryGetProperty("idChanged", out var idChEl) &&
-                (idChEl.ValueKind == JsonValueKind.True || idChEl.ValueKind == JsonValueKind.False))
-            {
-                idChanged = idChEl.GetBoolean();
-            }
-            if (reqDoc.RootElement.TryGetProperty("encryptedValidIDNumber", out var encEl) &&
-                encEl.ValueKind == JsonValueKind.String)
-            {
-                encryptedValidIDNumber = encEl.GetString();
-            }
-            if (reqDoc.RootElement.TryGetProperty("previousVerificationStatus", out var prevVerEl) &&
-                prevVerEl.ValueKind == JsonValueKind.String)
-            {
-                previousVerificationStatus = prevVerEl.GetString();
-            }
-        }
-        catch
-        {
-            return BadRequest(new { message = "Stored profile update request data is invalid." });
-        }
+        var oldSnap = ParseProfileSnapshot(request.OldValuesJson);
+        var newSnap = ParseProfileSnapshot(request.NewValuesJson);
 
         if (oldSnap == null || newSnap == null)
         {
@@ -1276,64 +1213,49 @@ public class VisitorsController : ControllerBase
                 ? null
                 : newSnap.RelationshipToPrisoner;
 
-            if (idChanged && !string.IsNullOrWhiteSpace(encryptedValidIDNumber))
+            if (request.IdChanged && !string.IsNullOrWhiteSpace(request.EncryptedValidIDNumber))
             {
                 if (!string.IsNullOrWhiteSpace(newSnap.ValidIDType))
                 {
                     visitor.ValidIDType = newSnap.ValidIDType;
                 }
-                visitor.ValidIDNumber = encryptedValidIDNumber;
+                visitor.ValidIDNumber = request.EncryptedValidIDNumber;
                 visitor.VerificationStatus = "Verified";
             }
 
             linkedUser.FirstName = newSnap.FirstName;
             linkedUser.LastName = newSnap.LastName;
             linkedUser.Email = newSnap.Email.ToLowerInvariant();
-
-            await _context.SaveChangesAsync();
         }
-        else if (idChanged &&
-                 !string.IsNullOrWhiteSpace(previousVerificationStatus) &&
+        else if (request.IdChanged &&
+                 !string.IsNullOrWhiteSpace(request.PreviousVerificationStatus) &&
                  string.Equals(visitor.VerificationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
         {
             // Restore prior verification status when rejecting an ID update without overwriting the existing approved ID.
-            visitor.VerificationStatus = previousVerificationStatus;
-            await _context.SaveChangesAsync();
+            visitor.VerificationStatus = request.PreviousVerificationStatus;
         }
 
-        var decisionDescription = JsonSerializer.Serialize(new
-        {
-            requestId,
-            status = approve ? "Approved" : "Rejected",
-            reason = approve ? (string.IsNullOrWhiteSpace(cleanReason) ? null : cleanReason) : cleanReason,
-            oldValues = new
-            {
-                firstName = oldSnap.FirstName,
-                lastName = oldSnap.LastName,
-                email = oldSnap.Email,
-                contactNumber = oldSnap.ContactNumber,
-                relationshipToPrisoner = oldSnap.RelationshipToPrisoner,
-                validIDType = oldSnap.ValidIDType,
-                validIDNumberMasked = oldSnap.ValidIDNumberMasked
-            },
-            newValues = new
-            {
-                firstName = newSnap.FirstName,
-                lastName = newSnap.LastName,
-                email = newSnap.Email,
-                contactNumber = newSnap.ContactNumber,
-                relationshipToPrisoner = newSnap.RelationshipToPrisoner,
-                validIDType = newSnap.ValidIDType,
-                validIDNumberMasked = newSnap.ValidIDNumberMasked
-            }
-        });
+        request.Status = approve ? "Approved" : "Rejected";
+        request.ReviewedByUserID = reviewerUserId.Value;
+        request.ReviewedAt = DateTime.UtcNow;
+        request.ReviewReason = string.IsNullOrWhiteSpace(cleanReason) ? null : cleanReason;
+        // The new encrypted ID is no longer needed once the request is closed.
+        request.EncryptedValidIDNumber = null;
+
+        await _context.SaveChangesAsync();
 
         await _auditLogService.LogAsync(
             reviewerUserId.Value,
             approve ? "PROFILE_UPDATE_APPROVED" : "PROFILE_UPDATE_REJECTED",
             "Visitor",
             visitor.VisitorID,
-            decisionDescription
+            JsonSerializer.Serialize(new
+            {
+                requestId,
+                status = request.Status,
+                reason = request.ReviewReason,
+                changedFields = ComputeProfileDiffs(oldSnap, newSnap).Select(d => d.Label)
+            })
         );
 
         await transaction.CommitAsync();
@@ -1344,7 +1266,7 @@ public class VisitorsController : ControllerBase
                 ? "Visitor profile update approved and applied."
                 : "Visitor profile update rejected. Existing approved profile preserved.",
             requestId,
-            status = approve ? "Approved" : "Rejected",
+            status = request.Status,
             rejectionReason = approve ? null : cleanReason
         });
     }

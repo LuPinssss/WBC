@@ -322,7 +322,9 @@ public class ReportsController : ControllerBase
         {
             var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(10);
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+            // Key goes in the x-goog-api-key header so it never appears in URLs or request logs.
+            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+            client.DefaultRequestHeaders.Add("x-goog-api-key", apiKey.Trim());
 
             var body = new
             {
@@ -434,7 +436,9 @@ public class ReportsController : ControllerBase
         {
             var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(10);
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+            // Key goes in the x-goog-api-key header so it never appears in URLs or request logs.
+            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
+            client.DefaultRequestHeaders.Add("x-goog-api-key", apiKey.Trim());
 
             var body = new
             {
